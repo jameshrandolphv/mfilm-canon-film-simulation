@@ -14,12 +14,23 @@ it ([kiosk.yml](../../.github/workflows/kiosk.yml)).
 | File | What it is |
 |---|---|
 | `kc.h` | the kiosk's own interface |
-| `kc_core.c` | the card, its rolls, and the job that develops them on a thread of its own |
+| `kc_core.c` | the card, its rolls, and the job that develops them (rolls or photos) on a thread of its own |
+| `kc_photos.c` | any camera's card: its RAWs (DNG, CR2) and their previews; the films that come with the kiosk |
 | `kc_port.c` | the `fos_port_*` functions the darkroom reaches its camera through, for a computer |
 | `kc_out.c` | the prints' files: the camera's JPEG encoder (built as `fosj_*`), PNG, TIFF |
 | `kc_sys.c` | the computer: cards plugged in, the system's folder picker, showing a folder |
 | `gui.c` | the kiosk's window ([raylib](https://www.raylib.com) 5.5, fetched by CMake) |
 | `cli.c` | `mfilm-kiosk-cli`, the same without a window |
+
+## Photos from any camera
+
+A card with no M-Film rolls (or "Other films…" on one that has them): its RAWs, printed with films
+chosen in the kiosk, from the film list and tables that come with it (`films/` beside the program, or
+in the Mac app's Resources; CI makes them in its `films` job, as the camera's build does). The
+darkroom reads DNGs here (`FOS_DNG`, the kiosk's build only: the camera's doesn't compile it): the
+sensor's colours, levels, white balance and picture area from the DNG's own tags. Read: a Bayer
+RAW in one strip of lossless JPEG (a Leica M10's). Refused by name: tiles, uncompressed or lossy
+data, a linearisation table, other colour patterns.
 
 ## Building
 

@@ -212,6 +212,15 @@ static void icon_folder(float x, float y, Color c)
     DrawRectangleRounded((Rectangle) { x + 4, y + 8, 16, 8 }, 0.3f, 4, c);
     DrawRectangleRounded((Rectangle) { x + 4, y + 12, 34, 24 }, 0.15f, 4, c);
 }
+static void icon_photo(float x, float y, Color c)
+{
+    DrawRectangleRounded((Rectangle) { x + 4, y + 7, 34, 28 }, 0.15f, 4, c);
+    DrawRectangle((int) x + 8, (int) y + 11, 26, 20, ORANGE_TOP);
+    DrawTriangle((Vector2) { x + 8, y + 31 }, (Vector2) { x + 26, y + 31 }, (Vector2) { x + 17, y + 18 }, c);
+    DrawTriangle((Vector2) { x + 20, y + 31 }, (Vector2) { x + 34, y + 31 }, (Vector2) { x + 27, y + 22 }, c);
+    DrawCircle((int) x + 29, (int) y + 16, 3, c);
+}
+
 static void icon_print(float x, float y, Color c)
 {
     DrawRectangle((int) x + 11, (int) y + 4, 20, 12, c);
@@ -222,8 +231,22 @@ static void icon_print(float x, float y, Color c)
 
 /* ---------------------------------------------------------------- the kiosk's state */
 
-enum { S_CARD, S_ROLLS, S_PRINT, S_SAVE, S_PRINTING, S_DONE, S_COUNT };
+enum { S_CARD, S_ROLLS, S_PHOTOS, S_FILMS, S_PRINT, S_SAVE, S_PRINTING, S_DONE, S_COUNT };
 static int screen = S_CARD;
+
+/* M-Film rolls developed as the camera does, or photos from any camera's card with films chosen
+ * here: the steps down the left for each */
+static int photo_mode = 0;
+static const int steps_rolls[] = { S_CARD, S_ROLLS, S_PRINT, S_SAVE, S_PRINTING };
+static const int steps_photos[] = { S_CARD, S_PHOTOS, S_FILMS, S_PRINT, S_SAVE, S_PRINTING };
+static int nsteps(void) { return photo_mode ? 6 : 5; }
+static int step_at(int i) { return photo_mode ? steps_photos[i] : steps_rolls[i]; }
+static int step_index(int s)
+{
+    if (s == S_DONE) s = S_PRINTING;
+    for (int i = 0; i < nsteps(); i++) if (step_at(i) == s) return i;
+    return 0;
+}
 
 static char cards[KC_MAX_CARDS][KC_PATH];
 static int ncards = 0;
@@ -284,28 +307,87 @@ static void settings_save(void)
     fclose(f);
 }
 
-static int nchosen(void) { int n = 0; for (int i = 0; i < nrolls; i++) n += chosen[i]; return n; }
-static int frames_chosen(void) { int n = 0; for (int i = 0; i < nrolls; i++) if (chosen[i]) n += rolls[i].raws; return n; }
+/* photos and films chosen, in photo mode */
+static unsigned char ph_chosen[KC_MAX_PHOTOS];
+static unsigned char film_chosen[512];
+static float photos_scroll = 0, films_scroll = 0;
+static int nphotos_chosen(void) { int n = 0; for (int i = 0; i < kc_nphotos(); i++) n += ph_chosen[i]; return n; }
+static int nfilms_chosen(void) { int n = 0; for (int i = 0; i < kc_nfilms() && i < 512; i++) n += film_chosen[i]; return n; }
 
+static int nchosen_rolls(void) { int n = 0; for (int i = 0; i < nrolls; i++) n += chosen[i]; return n; }
+/* what can be printed: rolls, or photos with at least one film */
+static int nchosen(void) { return photo_mode ? (nphotos_chosen() && nfilms_chosen()) : nchosen_rolls(); }
+static int frames_chosen(void)
+{
+    if (photo_mode) return nphotos_chosen() * nfilms_chosen();
+    int n = 0;
+    for (int i = 0; i < nrolls; i++) if (chosen[i]) n += rolls[i].raws;
+    return n;
+}
+
+/* the furthest step that can be gone to now */
+static int reachable(void)
+{
+    if (!card_open[0]) return 0;
+    if (!photo_mode) return nchosen_rolls() ? 4 : 1;
+    if (!nphotos_chosen()) return 1;
+    return nfilms_chosen() ? 5 : 2;
+}
+
+static void thumbs_forget(void);
+
+/* the card's photos, with the films that come with the kiosk */
+static void open_photos(const char *root)
+{
+    char err[512] = "";
+    thumbs_forget();
+    if (kc_open_photos(root, err, sizeof(err)) || kc_use_films(NULL, err, sizeof(err)))
+    {
+        snprintf(card_note, sizeof(card_note), "%s", err);
+        card_open[0] = 0;
+        photo_mode = 0;
+        screen = S_CARD;
+        return;
+    }
+    snprintf(card_open, sizeof(card_open), "%s", root);
+    photo_mode = 1;
+    memset(ph_chosen, 0, sizeof(ph_chosen));
+    photos_scroll = 0;
+    films_scroll = 0;
+    if (!nfilms_chosen() && kc_nfilms()) film_chosen[0] = 1;   /* a film to start with: the shelf's first */
+    screen = S_PHOTOS;
+}
+
+/* an M-Film card: its rolls, as the camera develops them; any other card (or one with no roll to
+ * develop): its photos */
 static void open_card(const char *root)
 {
     char err[512] = "";
     card_note[0] = 0;
-    if (kc_open_card(root, err, sizeof(err)))
+    nrolls = 0;
+    if (kc_card_kind(root) == 2)
     {
-        snprintf(card_note, sizeof(card_note), "%s", err);
-        card_open[0] = 0;
-        nrolls = 0;
-        return;
+        if (kc_open_card(root, err, sizeof(err)))
+            snprintf(card_note, sizeof(card_note), "%s", err);
+        else
+        {
+            snprintf(card_note, sizeof(card_note), "%s", err);      /* a warning, if any */
+            nrolls = kc_scan(rolls, KC_MAX_ROLLS);
+            memset(chosen, 0, sizeof(chosen));
+            /* the newest roll that can be developed, chosen to start with */
+            int any = 0;
+            for (int i = 0; i < nrolls; i++) if (rolls[i].raws) { chosen[i] = 1; any = 1; break; }
+            if (any)
+            {
+                snprintf(card_open, sizeof(card_open), "%s", root);
+                photo_mode = 0;
+                rolls_scroll = 0;
+                screen = S_ROLLS;
+                return;
+            }
+        }
     }
-    snprintf(card_open, sizeof(card_open), "%s", root);
-    snprintf(card_note, sizeof(card_note), "%s", err);      /* a warning, if any */
-    nrolls = kc_scan(rolls, KC_MAX_ROLLS);
-    memset(chosen, 0, sizeof(chosen));
-    /* the newest roll that can be developed, chosen to start with */
-    for (int i = 0; i < nrolls; i++) if (rolls[i].raws) { chosen[i] = 1; break; }
-    rolls_scroll = 0;
-    screen = S_ROLLS;
+    open_photos(root);
 }
 
 /* the cards plugged in, looked for every second and a half; a new one is opened */
@@ -330,7 +412,12 @@ static void poll_cards(void)
         for (int i = 0; i < n; i++) if (!strcmp(now[i], card_open)) still = 1;
         int was_found = 0;
         for (int k = 0; k < ncards; k++) if (!strcmp(cards[k], card_open)) was_found = 1;
-        if (was_found && !still) { card_open[0] = 0; nrolls = 0; screen = S_CARD; snprintf(card_note, sizeof(card_note), "The card was taken out."); }
+        if (was_found && !still)
+        {
+            card_open[0] = 0; nrolls = 0; photo_mode = 0; screen = S_CARD;
+            thumbs_forget();
+            snprintf(card_note, sizeof(card_note), "The card was taken out.");
+        }
     }
     memcpy(cards, now, sizeof(now[0]) * n);
     ncards = n;
@@ -339,13 +426,24 @@ static void poll_cards(void)
 
 static void start_printing(void)
 {
-    int list[KC_MAX_ROLLS], n = 0;
-    for (int i = 0; i < nrolls; i++) if (chosen[i]) list[n++] = rolls[i].number;
     job_error[0] = 0;
     settings_save();
     memset(&js, 0, sizeof(js));
     thumbs_seen = -1;
-    if (kc_job_start(list, n, &opt, job_error, sizeof(job_error))) return;
+    if (photo_mode)
+    {
+        static int list[KC_MAX_PHOTOS];
+        int films[512], n = 0, nf = 0;
+        for (int i = 0; i < kc_nphotos(); i++) if (ph_chosen[i]) list[n++] = i;
+        for (int i = 0; i < kc_nfilms() && i < 512; i++) if (film_chosen[i]) films[nf++] = i;
+        if (kc_job_start_photos(list, n, films, nf, &opt, job_error, sizeof(job_error))) return;
+    }
+    else
+    {
+        int list[KC_MAX_ROLLS], n = 0;
+        for (int i = 0; i < nrolls; i++) if (chosen[i]) list[n++] = rolls[i].number;
+        if (kc_job_start(list, n, &opt, job_error, sizeof(job_error))) return;
+    }
     printing_since = GetTime();
     screen = S_PRINTING;
 }
@@ -413,6 +511,8 @@ static void draw_cabinet(void)
     static const char *ask[S_COUNT] = {
         "Insert your memory card. Touch an option below.",
         "Which rolls would you like to print? Touch a roll to choose it.",
+        "Which photos would you like to print? Touch a photo to choose it.",
+        "Which film should your photos be printed on? Choose one or more.",
         "What kind of prints would you like?",
         "Where should your prints go?",
         "Your prints are being made. Please keep the card in.",
@@ -432,31 +532,36 @@ static void draw_cabinet(void)
 /* the steps down the left: where you are, and a way back to the ones done */
 static void draw_steps(void)
 {
-    static const char *names[] = { "Memory Card", "Choose Rolls", "Print Size & Type", "Save Prints To", "Print" };
-    void (*icons[])(float, float, Color) = { icon_card, icon_roll, icon_size, icon_folder, icon_print };
-    int printing = screen == S_PRINTING;
-    int at = screen == S_DONE || printing ? 4 : screen;
-    for (int i = 0; i < 5; i++)
+    int n = nsteps(), printing = screen == S_PRINTING, at = step_index(screen), reach = reachable();
+    float gap = 8, h = (leftcol.height - gap * (n - 1)) / n;
+    if (h > 64) h = 64;
+    for (int i = 0; i < n; i++)
     {
-        Rectangle r = { leftcol.x, leftcol.y + i * 72, leftcol.width, 64 };
-        int reach = !printing && (i == 0 || (i <= 3 && card_open[0] && (i == 1 || nchosen())) || (i == 4 && card_open[0] && nchosen()));
-        int hot = reach && over(r);
+        int s = step_at(i);
+        const char *name = s == S_CARD ? "Memory Card" : s == S_ROLLS ? "Choose Rolls" : s == S_PHOTOS ? "Choose Photos"
+                         : s == S_FILMS ? "Choose Film" : s == S_PRINT ? "Print Size & Type" : s == S_SAVE ? "Save Prints To" : "Print";
+        void (*icon)(float, float, Color) = s == S_CARD ? icon_card : s == S_ROLLS || s == S_FILMS ? icon_roll : s == S_PHOTOS ? icon_photo
+                                          : s == S_PRINT ? icon_size : s == S_SAVE ? icon_folder : icon_print;
+        Rectangle r = { leftcol.x, leftcol.y + i * (h + gap), leftcol.width, h };
+        int can = !printing && i <= reach;
+        int hot = can && over(r);
         if (hot) hand = 1;
         Color top = ORANGE_TOP, bot = ORANGE_BOT;
         if (i == at) { top = (Color) { 255, 236, 190, 255 }; bot = (Color) { 255, 196, 80, 255 }; }
         else if (hot) { top = ColorBrightness(top, 0.08f); bot = ColorBrightness(bot, 0.08f); }
-        if (!reach && i != at) { top = Fade(top, 0.5f); bot = Fade(bot, 0.5f); }
+        if (!can && i != at) { top = Fade(top, 0.5f); bot = Fade(bot, 0.5f); }
         bevel(r, top, bot, i == at ? PLAQUE : ORANGE_RIM, 0.18f);
         /* the picture on the left of each, as the kiosk's buttons had */
-        DrawRectangleRounded((Rectangle) { r.x + 8, r.y + 8, 48, 48 }, 0.2f, 4, Fade(WHITE_CARD, 0.75f));
-        icons[i](r.x + 11, r.y + 11, i == at ? PLAQUE : (Color) { 120, 80, 20, 255 });
+        float ts = h - 16;
+        DrawRectangleRounded((Rectangle) { r.x + 8, r.y + 8, ts, ts }, 0.2f, 4, Fade(WHITE_CARD, 0.75f));
+        icon(r.x + 8 + (ts - 42) / 2, r.y + 8 + (ts - 42) / 2, i == at ? PLAQUE : (Color) { 120, 80, 20, 255 });
         char label[48];
-        snprintf(label, sizeof(label), "%d  %s", i + 1, names[i]);
-        text(f_body, label, r.x + 66, r.y + 21, 19, i == at || reach ? INK : Fade(INK, 0.5f));
+        snprintf(label, sizeof(label), "%d  %s", i + 1, name);
+        text(f_body, label, r.x + ts + 18, r.y + (h - 19) / 2, 19, i == at || can ? INK : Fade(INK, 0.5f));
         if (hot && clicked)
         {
-            if (i == 4) { if (screen == S_DONE) screen = S_SAVE; else start_printing(); }
-            else screen = i;
+            if (s == S_PRINTING) { if (screen == S_DONE) screen = S_SAVE; else start_printing(); }
+            else screen = s;
         }
     }
 }
@@ -474,8 +579,9 @@ static void hero(Rectangle r, const char *title, const char *sub)
 static void step_card(void)
 {
     Rectangle h = { content.x, content.y, content.width, 170 };
-    hero(h, "Insert your memory card", "Put the card from your camera in the reader below. Your M-Film rolls "
-         "are found as soon as it's in. A copy of a card on this computer works too: drop its folder here.");
+    hero(h, "Insert your memory card", "Put the card from your camera in the reader below: your M-Film rolls, "
+         "or the RAW photos from any camera (DNG or CR2), are found as soon as it's in. A copy of a card on this "
+         "computer works too: drop its folder here.");
     /* a card sliding into its slot, over and over */
     float t = fmodf((float) GetTime(), 2.4f) / 2.4f;
     float y = h.y + 30 + (t < 0.6f ? t / 0.6f * 60 : 60);
@@ -499,6 +605,7 @@ static void step_card(void)
         DrawRectangleRoundedLinesEx(r, 0.15f, 6, 1.5f, hot ? ORANGE_RIM : (Color) { 200, 200, 196, 255 });
         icon_card(r.x + 10, r.y + 7, TEAL_DARK);
         text(f_body, kc_basename(cards[i]), r.x + 60, r.y + 8, 20, INK);
+        if (kc_card_kind(cards[i]) == 2) text_r(f_body, "M-FILM", r.x + r.width - 110, r.y + 10, 12, PLAQUE);
         text(f_body, fit_left(f_body, cards[i], 14, r.width - 200), r.x + 60, r.y + 32, 14, INK_SOFT);
         text_r(f_body, "Open \xE2\x80\x94", r.x + r.width - 16, r.y + 18, 18, ORANGE_RIM);
         if (hot && clicked) open_card(cards[i]);
@@ -507,7 +614,7 @@ static void step_card(void)
     if (button((Rectangle) { content.x, content.y + content.height - 48, 260, 46 }, "Browse for a card folder\xE2\x80\xA6", B_GREY, 1, 18))
     {
         char p[KC_PATH];
-        if (kc_pick_folder("Choose your memory card (the folder with DCIM and ML in it)", p, sizeof(p))) open_card(p);
+        if (kc_pick_folder("Choose your memory card (the folder with DCIM in it)", p, sizeof(p))) open_card(p);
     }
 }
 
@@ -569,6 +676,184 @@ static void step_rolls(void)
     {
         float bar = area.height * area.height / full;
         DrawRectangleRounded((Rectangle) { area.x + area.width - 4, area.y + rolls_scroll / maxs * (area.height - bar), 4, bar }, 1, 4, Fade(INK, 0.3f));
+    }
+}
+
+/* ---------------------------------------------------------------- photos: thumbnails */
+
+/* a thumbnail a photo, from the JPEG preview its RAW carries, made a few a frame and kept for
+ * the ones near the screen */
+#define THUMB_KEEP 360
+static Texture2D *ph_tex = 0;
+static signed char *ph_state = 0;       /* 0 not made, 1 made, -1 none to be had */
+static int ph_made = 0;
+
+static void thumbs_forget(void)
+{
+    if (!ph_tex) return;
+    for (int i = 0; i < KC_MAX_PHOTOS; i++) if (ph_state[i] == 1) UnloadTexture(ph_tex[i]);
+    memset(ph_state, 0, KC_MAX_PHOTOS);
+    ph_made = 0;
+}
+
+static void thumb_make(int i)
+{
+    const struct kc_photo *p = kc_photo(i);
+    ph_state[i] = -1;
+    if (!p || !p->prev_off || !p->prev_len || p->prev_len > 64u << 20) return;
+    FILE *f = fopen(p->path, "rb");
+    if (!f) return;
+    unsigned char *buf = malloc(p->prev_len);
+    int ok = buf && !fseek(f, (long) p->prev_off, SEEK_SET) && fread(buf, 1, p->prev_len, f) == p->prev_len;
+    fclose(f);
+    if (!ok) { free(buf); return; }
+    Image im = LoadImageFromMemory(".jpg", buf, (int) p->prev_len);
+    free(buf);
+    if (!im.data) return;
+    /* about the tile's size, upright */
+    float k = 240.0f / (float) (im.width > im.height ? im.width : im.height);
+    if (k < 1) ImageResize(&im, (int) (im.width * k), (int) (im.height * k));
+    if (p->orient == 6) ImageRotateCW(&im);
+    else if (p->orient == 8) ImageRotateCCW(&im);
+    else if (p->orient == 3) { ImageRotateCW(&im); ImageRotateCW(&im); }
+    ph_tex[i] = LoadTextureFromImage(im);
+    SetTextureFilter(ph_tex[i], TEXTURE_FILTER_BILINEAR);
+    UnloadImage(im);
+    ph_state[i] = 1;
+    ph_made++;
+}
+
+static void step_photos(void)
+{
+    if (!ph_tex)
+    {
+        ph_tex = calloc(KC_MAX_PHOTOS, sizeof(Texture2D));
+        ph_state = calloc(KC_MAX_PHOTOS, 1);
+        if (!ph_tex || !ph_state) return;
+    }
+    int n = kc_nphotos();
+    char head[160];
+    snprintf(head, sizeof(head), "%d photo%s on %s", n, n == 1 ? "" : "s", kc_basename(card_open));
+    text(f_head, head, content.x + 4, content.y + 2, 28, INK);
+    if (card_note[0]) text(f_body, card_note, content.x + 4, content.y + 34, 13, RED_TEXT);
+    Rectangle area = { content.x, content.y + 52, content.width, content.height - 52 };
+    if (!n)
+    {
+        text_wrap(f_body, "No RAW photos (DNG or CR2) on this card. The kiosk prints from RAWs, so set the camera "
+                  "to shoot RAW or RAW + JPEG.", area.x + 4, area.y + 10, area.width - 8, 18, INK_SOFT);
+        return;
+    }
+    const int cols = 5;
+    const float gap = 10, tw = (area.width - gap * (cols - 1)) / cols, th = tw * 0.78f;
+    int rows = (n + cols - 1) / cols;
+    float full = rows * (th + gap) - gap, maxs = full > area.height ? full - area.height : 0;
+    if (over(area)) photos_scroll -= GetMouseWheelMove() * 60;
+    photos_scroll = photos_scroll < 0 ? 0 : photos_scroll > maxs ? maxs : photos_scroll;
+    int first = (int) (photos_scroll / (th + gap)) * cols, last = first + (int) (area.height / (th + gap) + 2) * cols;
+    if (last > n) last = n;
+    /* two new thumbnails a frame, from the top of what's showing; far ones let go when many are kept */
+    int budget = 2;
+    for (int i = first; i < last && budget; i++) if (!ph_state[i]) { thumb_make(i); budget--; }
+    if (ph_made > THUMB_KEEP)
+        for (int i = 0; i < n && ph_made > THUMB_KEEP; i++)
+            if (ph_state[i] == 1 && (i < first - 3 * cols || i > last + 3 * cols)) { UnloadTexture(ph_tex[i]); ph_state[i] = 0; ph_made--; }
+    BeginScissorMode((int) area.x, (int) area.y, (int) area.width, (int) area.height);
+    for (int i = first; i < last; i++)
+    {
+        const struct kc_photo *p = kc_photo(i);
+        Rectangle r = { area.x + (i % cols) * (tw + gap), area.y + (i / cols) * (th + gap) - photos_scroll, tw, th };
+        int hot = over(r) && over(area);
+        if (hot) { hand = 1; if (clicked) ph_chosen[i] = !ph_chosen[i]; }
+        DrawRectangleRounded(r, 0.06f, 4, ph_chosen[i] ? (Color) { 255, 241, 208, 255 } : WHITE_CARD);
+        Rectangle pic = { r.x + 6, r.y + 6, r.width - 12, r.height - 30 };
+        DrawRectangleRec(pic, (Color) { 40, 40, 42, 255 });
+        if (ph_state[i] == 1)
+        {
+            Texture2D tx = ph_tex[i];
+            float k = fminf(pic.width / tx.width, pic.height / tx.height), w = tx.width * k, h = tx.height * k;
+            DrawTexturePro(tx, (Rectangle) { 0, 0, (float) tx.width, (float) tx.height },
+                           (Rectangle) { pic.x + (pic.width - w) / 2, pic.y + (pic.height - h) / 2, w, h }, (Vector2) { 0, 0 }, 0, WHITE);
+        }
+        else text_c(f_body, ph_state[i] < 0 ? "no preview" : "\xE2\x80\xA6", pic.x + pic.width / 2, pic.y + pic.height / 2 - 7, 13, GREY_BTN);
+        text(f_body, p->name, r.x + 7, r.y + r.height - 21, 13, INK);
+        if (p->when[0]) text_r(f_body, p->when + 5, r.x + r.width - 7, r.y + r.height - 21, 11, INK_SOFT);
+        DrawRectangleRoundedLinesEx(r, 0.06f, 4, ph_chosen[i] ? 3.0f : 1.0f, ph_chosen[i] ? ORANGE_RIM : hot ? ORANGE_BOT : (Color) { 196, 196, 192, 255 });
+        if (ph_chosen[i])
+        {
+            DrawCircle((int) (r.x + r.width - 18), (int) r.y + 18, 11, ORANGE_BOT);
+            DrawLineEx((Vector2) { r.x + r.width - 24, r.y + 18 }, (Vector2) { r.x + r.width - 20, r.y + 23 }, 3, WHITE);
+            DrawLineEx((Vector2) { r.x + r.width - 20, r.y + 23 }, (Vector2) { r.x + r.width - 12, r.y + 12 }, 3, WHITE);
+        }
+    }
+    EndScissorMode();
+    if (maxs > 0)
+    {
+        float bar = area.height * area.height / full;
+        DrawRectangleRounded((Rectangle) { area.x + area.width - 4, area.y + photos_scroll / maxs * (area.height - bar), 4, bar }, 1, 4, Fade(INK, 0.3f));
+    }
+}
+
+/* ---------------------------------------------------------------- photos: the films */
+
+/* the camera shelf's five marks for a film's grain, punch, colour and warmth */
+static void dots(float x, float y, int v, Color on)
+{
+    for (int k = 0; k < 5; k++) DrawCircle((int) (x + k * 9), (int) y, 3, k < v ? on : (Color) { 214, 214, 210, 255 });
+}
+
+static void step_films(void)
+{
+    int n = kc_nfilms();
+    char head[96];
+    snprintf(head, sizeof(head), "%d film%s chosen for %d photo%s", nfilms_chosen(), nfilms_chosen() == 1 ? "" : "s",
+             nphotos_chosen(), nphotos_chosen() == 1 ? "" : "s");
+    text(f_head, head, content.x + 4, content.y + 2, 28, INK);
+    text(f_body, "Each film's prints go in a folder of their own.", content.x + 4, content.y + 34, 13, INK_SOFT);
+    Rectangle area = { content.x, content.y + 52, content.width, content.height - 52 };
+    const int cols = 3;
+    const float gap = 10, tw = (area.width - gap * (cols - 1)) / cols, th = 96;
+    int rows = (n + cols - 1) / cols;
+    float full = rows * (th + gap) - gap, maxs = full > area.height ? full - area.height : 0;
+    if (over(area)) films_scroll -= GetMouseWheelMove() * 60;
+    films_scroll = films_scroll < 0 ? 0 : films_scroll > maxs ? maxs : films_scroll;
+    BeginScissorMode((int) area.x, (int) area.y, (int) area.width, (int) area.height);
+    for (int i = 0; i < n && i < 512; i++)
+    {
+        Rectangle r = { area.x + (i % cols) * (tw + gap), area.y + (i / cols) * (th + gap) - films_scroll, tw, th };
+        if (r.y > area.y + area.height || r.y + r.height < area.y) continue;
+        struct kc_film f;
+        kc_film(i, &f);
+        int hot = over(r) && over(area);
+        if (hot) { hand = 1; if (clicked) film_chosen[i] = !film_chosen[i]; }
+        DrawRectangleRounded(r, 0.1f, 6, film_chosen[i] ? (Color) { 255, 241, 208, 255 } : WHITE_CARD);
+        DrawRectangleRoundedLinesEx(r, 0.1f, 6, film_chosen[i] ? 3.0f : 1.5f, film_chosen[i] ? ORANGE_RIM : hot ? ORANGE_BOT : (Color) { 196, 196, 192, 255 });
+        unsigned hsh = 5381;
+        for (const char *c = f.name; c && *c; c++) hsh = hsh * 33 + (unsigned char) *c;
+        DrawRectangleRounded((Rectangle) { r.x + 8, r.y + 10, 22, r.height - 20 }, 0.3f, 4, ColorFromHSV((float) (hsh % 360), 0.55f, 0.85f));
+        char l[64];
+        snprintf(l, sizeof(l), "%s \xC2\xB7 ISO %d \xC2\xB7 %s", f.brand ? f.brand : "", f.iso, f.process ? f.process : "");
+        text(f_body, l, r.x + 40, r.y + 8, 12, INK_SOFT);
+        text(f_head, f.name ? f.name : "?", r.x + 40, r.y + 22, 24, INK);
+        static const char *k[] = { "GRAIN", "PUNCH", "COLOUR", "WARMTH" };
+        int v[] = { f.grain, f.punch, f.colour, f.warmth };
+        for (int j = 0; j < 4; j++)
+        {
+            float x = r.x + 40 + (j % 2) * ((r.width - 48) / 2), y = r.y + 56 + (j / 2) * 18;
+            text(f_body, k[j], x, y - 6, 10, INK_SOFT);
+            dots(x + 52, y, v[j], ORANGE_BOT);
+        }
+        if (film_chosen[i])
+        {
+            DrawCircle((int) (r.x + r.width - 18), (int) r.y + 18, 11, ORANGE_BOT);
+            DrawLineEx((Vector2) { r.x + r.width - 24, r.y + 18 }, (Vector2) { r.x + r.width - 20, r.y + 23 }, 3, WHITE);
+            DrawLineEx((Vector2) { r.x + r.width - 20, r.y + 23 }, (Vector2) { r.x + r.width - 12, r.y + 12 }, 3, WHITE);
+        }
+    }
+    EndScissorMode();
+    if (maxs > 0)
+    {
+        float bar = area.height * area.height / full;
+        DrawRectangleRounded((Rectangle) { area.x + area.width - 4, area.y + films_scroll / maxs * (area.height - bar), 4, bar }, 1, 4, Fade(INK, 0.3f));
     }
 }
 
@@ -656,7 +941,24 @@ static void step_save(void)
     text_c(f_head, "YOUR ORDER", rc.x + rc.width / 2, rc.y + 12, 22, INK);
     float yy = rc.y + 44;
     static const char *sizes[] = { "Small", "Medium", "Large" }, *types[] = { "JPEG", "PNG", "TIFF" };
-    for (int i = 0; i < nrolls && yy < rc.y + rc.height - 80; i++)
+    if (photo_mode)
+    {
+        char l[64];
+        snprintf(l, sizeof(l), "%d photo%s from %s", nphotos_chosen(), nphotos_chosen() == 1 ? "" : "s", kc_basename(card_open));
+        text(f_body, l, rc.x + 16, yy, 15, INK);
+        yy += 26;
+        for (int i = 0; i < kc_nfilms() && i < 512 && yy < rc.y + rc.height - 80; i++)
+        {
+            if (!film_chosen[i]) continue;
+            struct kc_film f;
+            kc_film(i, &f);
+            text(f_body, f.name ? f.name : "?", rc.x + 16, yy, 15, INK);
+            snprintf(l, sizeof(l), "%d", nphotos_chosen());
+            text_r(f_body, l, rc.x + rc.width - 16, yy, 15, INK);
+            yy += 22;
+        }
+    }
+    for (int i = 0; !photo_mode && i < nrolls && yy < rc.y + rc.height - 80; i++)
     {
         if (!chosen[i]) continue;
         char l[64];
@@ -715,10 +1017,13 @@ static void step_printing(void)
 
     float x = tray.x + tray.width + 20, w = content.x + content.width - x;
     char l[160];
-    snprintf(l, sizeof(l), "ROLL %03d", js.roll);
+    if (photo_mode) snprintf(l, sizeof(l), "FILM");
+    else snprintf(l, sizeof(l), "ROLL %03d", js.roll);
     text(f_body, l, x, content.y + 4, 15, INK_SOFT);
     text(f_head, js.film[0] ? js.film : "\xE2\x80\xA6", x, content.y + 22, 34, INK);
-    snprintf(l, sizeof(l), "Frame %d", js.frame);
+    const struct kc_photo *ph = photo_mode ? kc_photo(js.frame - 1) : 0;
+    if (ph) snprintf(l, sizeof(l), "%s", ph->name);
+    else snprintf(l, sizeof(l), "Frame %d", js.frame);
     text(f_body, l, x, content.y + 62, 20, RED_TEXT);
     text(f_body, doing_name(js.doing), x, content.y + 100, 22, INK);
     /* this frame, then all of them */
@@ -779,11 +1084,12 @@ static void step_done(void)
     if (js.message[0] && (js.failed || js.skipped))
         text_wrap(f_body, js.message, content.x + 4, y + 26, content.width - 8, 14, RED_TEXT);
     if (button((Rectangle) { content.x, y + 70, 240, 50 }, "Show my prints", B_ORANGE, js.made > 0, 20))
-        kc_open_folder(js.made && js.folder[0] && nchosen() == 1 ? js.folder : opt.out);
-    if (button((Rectangle) { content.x + 252, y + 70, 240, 50 }, "Print another roll", B_GREY, 1, 20))
+        kc_open_folder(js.made && js.folder[0] && (photo_mode ? nfilms_chosen() == 1 : nchosen_rolls() == 1) ? js.folder : opt.out);
+    if (button((Rectangle) { content.x + 252, y + 70, 240, 50 }, photo_mode ? "Print more photos" : "Print another roll", B_GREY, 1, 20))
     {
-        if (card_open[0]) { nrolls = kc_scan(rolls, KC_MAX_ROLLS); screen = S_ROLLS; }
-        else screen = S_CARD;
+        if (!card_open[0]) screen = S_CARD;
+        else if (photo_mode) screen = S_PHOTOS;
+        else { nrolls = kc_scan(rolls, KC_MAX_ROLLS); screen = S_ROLLS; }
     }
     /* the prints, as on the last screen */
     float ty = content.y + content.height - 80, tw = 105, thh = 70;
@@ -806,20 +1112,56 @@ static void draw_bottom(void)
         if (button(next, js.cancelled || !js.running ? "Stopping\xE2\x80\xA6" : "Cancel", B_GREY, js.running, 18)) kc_job_cancel();
         return;
     }
-    if (screen > S_CARD && screen < S_PRINTING && button(back, "Back", B_GREY, 1, 18)) screen--;
+    if (screen == S_DONE) return;
+    int i = step_index(screen);
+    if (i > 0 && button(back, "Back", B_GREY, 1, 18)) { screen = step_at(i - 1); return; }
+    char l[64];
     if (screen == S_ROLLS)
     {
         if (button((Rectangle) { content.x + 162, bottombar.y + 8, 130, 36 }, "Choose all", B_GREY, nrolls > 0, 16))
-            for (int i = 0; i < nrolls; i++) chosen[i] = rolls[i].raws > 0 && rolls[i].film_index >= 0;
-        if (button((Rectangle) { content.x + 302, bottombar.y + 8, 100, 36 }, "Clear", B_GREY, nchosen() > 0, 16))
+            for (int k = 0; k < nrolls; k++) chosen[k] = rolls[k].raws > 0 && rolls[k].film_index >= 0;
+        if (button((Rectangle) { content.x + 302, bottombar.y + 8, 100, 36 }, "Clear", B_GREY, nchosen_rolls() > 0, 16))
             memset(chosen, 0, sizeof(chosen));
-        char l[64];
+        /* the same card's frames with any of the kiosk's films, not only the film each roll was */
+        if (button((Rectangle) { content.x + 412, bottombar.y + 8, 150, 36 }, "Other films\xE2\x80\xA6", B_TEAL, 1, 16))
+        {
+            open_photos(card_open);
+            return;
+        }
+    }
+    else if (screen == S_PHOTOS)
+    {
+        int n = kc_nphotos();
+        if (button((Rectangle) { content.x + 162, bottombar.y + 8, 130, 36 }, "Choose all", B_GREY, n > 0, 16))
+            for (int k = 0; k < n; k++) ph_chosen[k] = 1;
+        if (button((Rectangle) { content.x + 302, bottombar.y + 8, 100, 36 }, "Clear", B_GREY, nphotos_chosen() > 0, 16))
+            memset(ph_chosen, 0, sizeof(ph_chosen));
+        /* an M-Film card's rolls, as the camera develops them */
+        if (kc_card_kind(card_open) == 2 && button((Rectangle) { content.x + 412, bottombar.y + 8, 150, 36 }, "M-Film rolls", B_TEAL, 1, 16))
+        {
+            char root[KC_PATH];
+            snprintf(root, sizeof(root), "%s", card_open);
+            thumbs_forget();
+            photo_mode = 0;
+            open_card(root);
+            return;
+        }
+    }
+    else if (screen == S_FILMS)
+    {
+        if (button((Rectangle) { content.x + 162, bottombar.y + 8, 100, 36 }, "Clear", B_GREY, nfilms_chosen() > 0, 16))
+            memset(film_chosen, 0, sizeof(film_chosen));
+    }
+    if (screen == S_ROLLS || screen == S_PHOTOS || screen == S_FILMS)
+    {
         snprintf(l, sizeof(l), "%d print%s", frames_chosen(), frames_chosen() == 1 ? "" : "s");
         text_r(f_body, l, next.x - 16, bottombar.y + 16, 18, INK);
-        if (button(next, "Next", B_ORANGE, nchosen() > 0, 20)) screen = S_PRINT;
     }
-    else if (screen == S_PRINT) { if (button(next, "Next", B_ORANGE, 1, 20)) screen = S_SAVE; }
-    else if (screen == S_SAVE) { if (button(next, "Print", B_ORANGE, nchosen() > 0 && opt.out[0], 22)) start_printing(); }
+    if (screen == S_SAVE)
+    {
+        if (button(next, "Print", B_ORANGE, nchosen() > 0 && opt.out[0], 22)) start_printing();
+    }
+    else if (i + 1 < nsteps() && button(next, "Next", B_ORANGE, i + 1 <= reachable(), 20)) screen = step_at(i + 1);
 }
 
 /* ---------------------------------------------------------------- PNGs through raylib: compressed */
@@ -872,6 +1214,8 @@ int main(int argc, char **argv)
         {
             case S_CARD: step_card(); break;
             case S_ROLLS: step_rolls(); break;
+            case S_PHOTOS: step_photos(); break;
+            case S_FILMS: step_films(); break;
             case S_PRINT: step_print(); break;
             case S_SAVE: step_save(); break;
             case S_PRINTING: step_printing(); break;

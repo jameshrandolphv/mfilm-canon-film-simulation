@@ -66,7 +66,7 @@ void kc_default_out(char *out, int size)
 
 static int add_if_card(char paths[][KC_PATH], int n, int max, const char *root)
 {
-    if (n < max && kc_is_card(root))
+    if (n < max && kc_card_kind(root))       /* any camera's card: M-Film rolls, or photos */
         snprintf(paths[n++], KC_PATH, "%s", root);
     return n;
 }

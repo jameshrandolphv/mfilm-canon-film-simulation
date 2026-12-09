@@ -99,23 +99,19 @@ static int load_films(const char *root)
     return 0;
 }
 
-int kc_open_card(const char *root, char *err, int errsize)
+/* a path the darkroom's short buffers take: through a short name of the kiosk's own (tag: one
+ * letter, one name a thing) where it is long. 0 on success. */
+int kc_short_path(const char *path, const char *tag, char *out, int size)
 {
-    if (!kc_is_card(root))
-    {
-        snprintf(err, errsize, "%s isn't an M-Film card: it needs DCIM and ML folders.", root);
-        return -1;
-    }
     char r[KC_PATH];
-    snprintf(r, sizeof(r), "%s", root);
+    snprintf(r, sizeof(r), "%s", path);
     for (char *c = r; *c; c++) if (*c == '\\') *c = '/';
     size_t n = strlen(r);
     while (n > 1 && r[n - 1] == '/') r[--n] = 0;
-    /* a frame's path is kept in 64 characters from the card's root (fos_lab.h): a card in a
-     * long folder (a copy of one on the computer) is reached through a short name */
     if (n > 28)
     {
 #ifdef _WIN32
+        (void) tag;
         char sh[KC_PATH];
         if (GetShortPathNameA(r, sh, sizeof(sh)) && strlen(sh) < n)
         {
@@ -124,19 +120,40 @@ int kc_open_card(const char *root, char *err, int errsize)
         }
 #else
         char link[KC_PATH];
-        snprintf(link, sizeof(link), "%s/c", work());
+        snprintf(link, sizeof(link), "%s/%s", work(), tag);
         remove(link);
         if (!symlink(r, link)) snprintf(r, sizeof(r), "%s", link);
 #endif
-        n = strlen(r);
-        if (n > 28)
-        {
-            snprintf(err, errsize, "The card's folder name is too long (%d characters; 28 at most). "
-                     "Copy the card to a folder with a shorter path.", (int) n);
-            return -1;
-        }
+    }
+    snprintf(out, size, "%s", r);
+    return 0;
+}
+
+/* the card's root as the darkroom reaches it: a frame's path is kept in 64 characters from it
+ * (fos_lab.h), so a card in a long folder (a copy of one on the computer) through a short name */
+int kc_set_card_root(const char *root, char *err, int errsize)
+{
+    char r[KC_PATH];
+    kc_short_path(root, "c", r, sizeof(r));
+    size_t n = strlen(r);
+    if (n > 28)
+    {
+        snprintf(err, errsize, "The card's folder name is too long (%d characters; 28 at most). "
+                 "Copy the card to a folder with a shorter path.", (int) n);
+        return -1;
     }
     snprintf(kc_card_root, sizeof(kc_card_root), "%s/", r);
+    return 0;
+}
+
+int kc_open_card(const char *root, char *err, int errsize)
+{
+    if (!kc_is_card(root))
+    {
+        snprintf(err, errsize, "%s isn't an M-Film card: it needs DCIM and ML folders.", root);
+        return -1;
+    }
+    if (kc_set_card_root(root, err, errsize)) return -1;
     /* its films beyond the built-in ones, and the films' colour tables: what the camera has */
     if (!load_films(kc_card_root))
     {
@@ -247,15 +264,117 @@ static int count_frames(void)
     return total;
 }
 
+static int t_frames = 0, n_timed = 0;
+
+/* one frame, as the camera's darkroom develops it: raw (the darkroom's own path to it) with the
+ * film, into folder as base + the type's extension. 1 made, 0 not, -1 cancelled. */
+static int develop_one(const char *raw, int film, int no, const char *when, const char *fstop,
+                       const char *folder, const char *label)
+{
+    static uint8_t preview[KC_PREVIEW_W * KC_PREVIEW_H];
+    pthread_mutex_lock(&lock);
+    st.frame = no;
+    st.progress = 0;
+    st.preview_ok = 0;
+    st.doing = FOS_DEV_MIXING;
+    pthread_mutex_unlock(&lock);
+    /* the print the darkroom always writes (the camera's screen print) and the picture: both on
+     * short paths of ours, the picture moved into the folder when it's done */
+    char tmp_print[KC_PATH], tmp_out[KC_PATH], name[80], out[KC_PATH];
+    snprintf(tmp_print, sizeof(tmp_print), "%s/P.BMP", work());
+    snprintf(tmp_out, sizeof(tmp_out), "%s/O%s", work(), ext_of(opts.type));
+    snprintf(name, sizeof(name), "%s", kc_basename(raw));
+    char *dot = strrchr(name, '.');
+    if (dot) *dot = 0;
+    size_t used = strlen(name);
+    snprintf(name + used, sizeof(name) - used, "%s", ext_of(opts.type));
+    join(out, sizeof(out), folder, name);
+
+    int t0 = fos_port_ms();
+    struct fos_dev *d = fos_dev_start(raw, tmp_print, film, no, when, fstop);
+    if (!d)
+    {
+        pthread_mutex_lock(&lock);
+        st.failed++; st.done++;
+        snprintf(st.message, sizeof(st.message), "%s: not enough memory to develop it.", label);
+        pthread_mutex_unlock(&lock);
+        return 0;
+    }
+    fos_dev_jpeg(d, tmp_out);
+    if (opts.size > KC_SMALL) fos_dev_big(d, opts.size == KC_LARGE ? FOS_SIZE_L : FOS_SIZE_M, NULL);
+    fos_dev_stamp(d, opts.stamp);
+    int p = 0;
+    while (!cancel_asked && (p = fos_dev_step(d, 50)) >= 0 && p < 1000)
+    {
+        int ok = fos_dev_preview(d, preview, KC_PREVIEW_W, KC_PREVIEW_H);
+        pthread_mutex_lock(&lock);
+        st.progress = p;
+        st.doing = fos_dev_doing(d);
+        if (ok) memcpy(st.preview, preview, sizeof(preview));
+        st.preview_ok = ok;
+        pthread_mutex_unlock(&lock);
+    }
+    if (cancel_asked) { fos_dev_free(d); remove(tmp_out); remove(tmp_print); return -1; }
+    pthread_mutex_lock(&lock);
+    st.done++;
+    if (p >= 1000)
+    {
+        const uint8_t *th = fos_dev_thumb(d);
+        if (st.nthumbs == KC_THUMBS)
+        {
+            memmove(st.thumbs[0], st.thumbs[1], sizeof(st.thumbs[0]) * (KC_THUMBS - 1));
+            st.nthumbs--;
+        }
+        if (th) memcpy(st.thumbs[st.nthumbs++], th, sizeof(st.thumbs[0]));
+        st.thumb_serial++;
+    }
+    pthread_mutex_unlock(&lock);
+    int made = 0;
+    if (p >= 1000 && move_file(tmp_out, out))
+    {
+        int w = 0, h = 0;
+        fos_dev_made(d, &w, &h);
+        t_frames += fos_port_ms() - t0;
+        n_timed++;
+        pthread_mutex_lock(&lock);
+        st.made++;
+        if (w && h) snprintf(st.message, sizeof(st.message), "%s: %s, %d x %d", label, name, w, h);
+        else snprintf(st.message, sizeof(st.message), "%s: %s", label, name);
+        st.ms_per_frame = t_frames / n_timed;
+        pthread_mutex_unlock(&lock);
+        made = 1;
+    }
+    else
+    {
+        pthread_mutex_lock(&lock);
+        st.failed++;
+        snprintf(st.message, sizeof(st.message), "%s: %s", label,
+                 p < 0 ? fos_dev_error(d) : "the print couldn't be written to the folder.");
+        pthread_mutex_unlock(&lock);
+    }
+    fos_dev_free(d);
+    remove(tmp_print);
+    return made;
+}
+
+static void job_end(void)
+{
+    fos_dev_release();
+    pthread_mutex_lock(&lock);
+    st.running = 0;
+    st.finished = 1;
+    st.cancelled = cancel_asked;
+    pthread_mutex_unlock(&lock);
+}
+
 static void *job_main(void *unused)
 {
     (void) unused;
     static struct fos_lab_roll lab[KC_MAX_ROLLS];
     static struct fos_lab_frame frames[FOS_MAX_FRAMES];
-    static uint8_t preview[KC_PREVIEW_W * KC_PREVIEW_H];
     int nlab = fos_lab_scan(lab, KC_MAX_ROLLS);
     kc_out_set(opts.type, opts.quality);
-    int t_frames = 0, n_timed = 0;
+    t_frames = n_timed = 0;
 
     for (int r = 0; r < job_nrolls && !cancel_asked; r++)
     {
@@ -290,105 +409,60 @@ static void *job_main(void *unused)
         for (int k = 0; k < nf && !cancel_asked; k++)
         {
             const struct fos_lab_frame *fr = &frames[k];
-            pthread_mutex_lock(&lock);
-            st.frame = fr->no;
-            st.progress = 0;
-            st.preview_ok = 0;
-            st.doing = FOS_DEV_MIXING;
-            pthread_mutex_unlock(&lock);
+            char label[32];
+            snprintf(label, sizeof(label), "Frame %d", fr->no);
             if (fr->missing || !fr->cr2[0])
             {
                 pthread_mutex_lock(&lock);
+                st.frame = fr->no;
                 st.skipped++; st.done++;
-                snprintf(st.message, sizeof(st.message), "Frame %d: %s", fr->no,
+                snprintf(st.message, sizeof(st.message), "%s: %s", label,
                          fr->jpeg ? "shot as a JPEG, so there's no RAW to develop." : "its RAW isn't on the card.");
                 pthread_mutex_unlock(&lock);
                 continue;
             }
-            /* the print the darkroom always writes (the camera's screen print) and the picture:
-             * both on short paths of ours, the picture moved into the folder when it's done */
-            char tmp_print[KC_PATH], tmp_out[KC_PATH], name[64], out[KC_PATH];
-            snprintf(tmp_print, sizeof(tmp_print), "%s/P.BMP", work());
-            snprintf(tmp_out, sizeof(tmp_out), "%s/O%s", work(), ext_of(opts.type));
-            snprintf(name, sizeof(name), "%s", kc_basename(fr->cr2));
-            char *dot = strrchr(name, '.');
-            if (dot) *dot = 0;
-            size_t used = strlen(name);
-            snprintf(name + used, sizeof(name) - used, "%s", ext_of(opts.type));
-            join(out, sizeof(out), folder, name);
-
-            int t0 = fos_port_ms();
-            struct fos_dev *d = fos_dev_start(fr->cr2, tmp_print, roll->film, fr->no, fr->when, fr->fstop);
-            if (!d)
-            {
-                pthread_mutex_lock(&lock);
-                st.failed++; st.done++;
-                snprintf(st.message, sizeof(st.message), "Frame %d: not enough memory to develop it.", fr->no);
-                pthread_mutex_unlock(&lock);
-                continue;
-            }
-            fos_dev_jpeg(d, tmp_out);
-            if (opts.size > KC_SMALL) fos_dev_big(d, opts.size == KC_LARGE ? FOS_SIZE_L : FOS_SIZE_M, NULL);
-            fos_dev_stamp(d, opts.stamp);
-            int p = 0;
-            while (!cancel_asked && (p = fos_dev_step(d, 50)) >= 0 && p < 1000)
-            {
-                int ok = fos_dev_preview(d, preview, KC_PREVIEW_W, KC_PREVIEW_H);
-                pthread_mutex_lock(&lock);
-                st.progress = p;
-                st.doing = fos_dev_doing(d);
-                if (ok) memcpy(st.preview, preview, sizeof(preview));
-                st.preview_ok = ok;
-                pthread_mutex_unlock(&lock);
-            }
-            if (cancel_asked) { fos_dev_free(d); remove(tmp_out); break; }
-            pthread_mutex_lock(&lock);
-            st.done++;
-            if (p >= 1000)
-            {
-                const uint8_t *th = fos_dev_thumb(d);
-                if (st.nthumbs == KC_THUMBS)
-                {
-                    memmove(st.thumbs[0], st.thumbs[1], sizeof(st.thumbs[0]) * (KC_THUMBS - 1));
-                    st.nthumbs--;
-                }
-                if (th) memcpy(st.thumbs[st.nthumbs++], th, sizeof(st.thumbs[0]));
-                st.thumb_serial++;
-            }
-            pthread_mutex_unlock(&lock);
-            if (p >= 1000 && move_file(tmp_out, out))
-            {
-                int w = 0, h = 0;
-                fos_dev_made(d, &w, &h);
-                pthread_mutex_lock(&lock);
-                st.made++;
-                if (w && h) snprintf(st.message, sizeof(st.message), "Frame %d: %s, %d x %d", fr->no, name, w, h);
-                else snprintf(st.message, sizeof(st.message), "Frame %d: %s", fr->no, name);
-                pthread_mutex_unlock(&lock);
-                t_frames += fos_port_ms() - t0;
-                n_timed++;
-                pthread_mutex_lock(&lock);
-                st.ms_per_frame = t_frames / n_timed;
-                pthread_mutex_unlock(&lock);
-            }
-            else
-            {
-                pthread_mutex_lock(&lock);
-                st.failed++;
-                snprintf(st.message, sizeof(st.message), "Frame %d: %s", fr->no,
-                         p < 0 ? fos_dev_error(d) : "the print couldn't be written to the folder.");
-                pthread_mutex_unlock(&lock);
-            }
-            fos_dev_free(d);
-            remove(tmp_print);
+            if (develop_one(fr->cr2, roll->film, fr->no, fr->when, fr->fstop, folder, label) < 0) break;
         }
     }
-    fos_dev_release();
-    pthread_mutex_lock(&lock);
-    st.running = 0;
-    st.finished = 1;
-    st.cancelled = cancel_asked;
-    pthread_mutex_unlock(&lock);
+    job_end();
+    return 0;
+}
+
+/* ---------------------------------------------------------------- photos, with films of the kiosk's */
+
+static int *job_photos = 0, job_nphotos = 0, job_films[KC_MAX_ROLLS], job_nfilms = 0;
+
+static void *job_photos_main(void *unused)
+{
+    (void) unused;
+    kc_out_set(opts.type, opts.quality);
+    t_frames = n_timed = 0;
+    for (int f = 0; f < job_nfilms && !cancel_asked; f++)
+    {
+        int film = job_films[f];
+        const char *name = fos_films[film].name;
+        char fname[40], folder[KC_PATH];
+        safe_name(fname, sizeof(fname), name);
+        join(folder, sizeof(folder), opts.out, fname);
+        if (kc_mkdirs(folder))
+        {
+            say("Can't make the folder %s.", folder);
+            break;
+        }
+        pthread_mutex_lock(&lock);
+        snprintf(st.folder, sizeof(st.folder), "%s", folder);
+        snprintf(st.film, sizeof(st.film), "%s", name);
+        st.roll = 0;
+        pthread_mutex_unlock(&lock);
+        for (int k = 0; k < job_nphotos && !cancel_asked; k++)
+        {
+            const struct kc_photo *ph = kc_photo(job_photos[k]);
+            if (!ph) continue;
+            /* the frame number seeds the grain: each photo its own, the same one a film */
+            if (develop_one(ph->path, film, job_photos[k] + 1, ph->when, ph->fstop, folder, ph->name) < 0) break;
+        }
+    }
+    job_end();
     return 0;
 }
 
@@ -409,6 +483,38 @@ int kc_job_start(const int *rolls, int nrolls, const struct kc_options *o, char 
     st.total = count_frames();
     pthread_mutex_unlock(&lock);
     if (pthread_create(&job_thread, 0, job_main, 0))
+    {
+        st.running = 0;
+        snprintf(err, errsize, "Couldn't start developing.");
+        return -1;
+    }
+    job_started = 1;
+    return 0;
+}
+
+int kc_job_start_photos(const int *photos, int nphotos, const int *films, int nfilms,
+                        const struct kc_options *o, char *err, int errsize)
+{
+    if (st.running) { snprintf(err, errsize, "Already developing."); return -1; }
+    if (nphotos <= 0) { snprintf(err, errsize, "No photo chosen."); return -1; }
+    if (nfilms <= 0) { snprintf(err, errsize, "No film chosen."); return -1; }
+    if (kc_mkdirs(o->out)) { snprintf(err, errsize, "Can't make or write to %s.", o->out); return -1; }
+    kc_job_wait();
+    opts = *o;
+    free(job_photos);
+    job_photos = malloc(sizeof(int) * (size_t) nphotos);
+    if (!job_photos) { snprintf(err, errsize, "Out of memory."); return -1; }
+    memcpy(job_photos, photos, sizeof(int) * (size_t) nphotos);
+    job_nphotos = nphotos;
+    job_nfilms = nfilms < KC_MAX_ROLLS ? nfilms : KC_MAX_ROLLS;
+    memcpy(job_films, films, sizeof(int) * (size_t) job_nfilms);
+    cancel_asked = 0;
+    pthread_mutex_lock(&lock);
+    memset(&st, 0, sizeof(st));
+    st.running = 1;
+    st.total = job_nphotos * job_nfilms;
+    pthread_mutex_unlock(&lock);
+    if (pthread_create(&job_thread, 0, job_photos_main, 0))
     {
         st.running = 0;
         snprintf(err, errsize, "Couldn't start developing.");

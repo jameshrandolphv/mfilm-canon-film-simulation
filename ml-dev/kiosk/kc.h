@@ -43,6 +43,46 @@ struct kc_roll
 /* the card's rolls, newest first; how many */
 int kc_scan(struct kc_roll *rolls, int max);
 
+/* ---------------------------------------------------------------- photos: any camera's card
+ *
+ * A card with no M-Film rolls (a Leica's, another Canon's): its RAWs (DNG, CR2) are developed with
+ * films chosen here, from the film tables that come with the kiosk (kc_use_films), where a roll is
+ * developed with the card's own. */
+
+#define KC_MAX_PHOTOS 4000
+
+/* 2: an M-Film card (DCIM and ML), 1: a camera's card (DCIM), 0: neither */
+int kc_card_kind(const char *root);
+
+struct kc_photo
+{
+    char path[KC_PATH];             /* from the card's root as the darkroom reaches it */
+    char name[64];                  /* L1000971.DNG */
+    char when[17];                  /* "2026-09-29 06:13", or "" */
+    char fstop[8];                  /* "4.5", or "" */
+    char model[32];                 /* "LEICA M10" */
+    int orient;                     /* EXIF orientation, 1 upright */
+    unsigned prev_off, prev_len;    /* a JPEG preview in the file, for a thumbnail; 0 if none */
+    int prev_w, prev_h;
+};
+/* the card's RAWs, oldest first; how many (into a block the kiosk keeps) */
+int kc_open_photos(const char *root, char *err, int errsize);
+int kc_nphotos(void);
+const struct kc_photo *kc_photo(int i);
+
+/* the films that come with the kiosk: dir is their folder (FOSFILMS.BIN and LOOK*.LUT); NULL looks
+ * where the kiosk keeps them (beside it, or in the Mac app's Resources). 0 on success. */
+int kc_use_films(const char *dir, char *err, int errsize);
+
+struct kc_film
+{
+    const char *key, *name, *brand, *process, *desc, *shortname;
+    int iso;
+    int grain, punch, colour, warmth;   /* 1..5, as the camera's shelf shows them */
+};
+int  kc_nfilms(void);
+void kc_film(int i, struct kc_film *f);
+
 /* ---------------------------------------------------------------- developing */
 
 enum { KC_SMALL, KC_MEDIUM, KC_LARGE };     /* FOS_SIZE_S, _M, _L: the camera's three print sizes */
@@ -87,6 +127,9 @@ struct kc_status
 
 /* start developing the rolls (their numbers) into o->out; 0 if it started */
 int  kc_job_start(const int *rolls, int nrolls, const struct kc_options *o, char *err, int errsize);
+/* or photos (indices into kc_photo) with each of the films (indices into kc_film): a folder a film */
+int  kc_job_start_photos(const int *photos, int nphotos, const int *films, int nfilms,
+                         const struct kc_options *o, char *err, int errsize);
 void kc_job_status(struct kc_status *s);    /* a copy, safe from any thread */
 void kc_job_cancel(void);                   /* stops after the frame in hand */
 void kc_job_wait(void);                     /* until the job's thread has ended */

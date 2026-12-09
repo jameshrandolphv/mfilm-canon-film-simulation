@@ -29,12 +29,13 @@ add_library(darkroom STATIC
     ${FILMOS}/fos_dev.c ${FILMOS}/fos_lab.c ${FILMOS}/fos_print.c ${FILMOS}/fos_looks.c
     ${FILMOS}/fos_film.c ${FILMOS}/fos_gfx.c ${FILMOS}/fos_jpeg.c)
 target_include_directories(darkroom PUBLIC ${FILMOS})
-target_compile_definitions(darkroom PRIVATE MFILM_VERSION="${MFILM_VERSION}")
+# FOS_DNG: the darkroom reads DNGs too (a Leica's): the camera's build doesn't
+target_compile_definitions(darkroom PRIVATE MFILM_VERSION="${MFILM_VERSION}" FOS_DNG)
 # the camera's JPEG encoder under names of its own: kc_out.c takes fos_jpeg_* and hands a JPEG on
 set_source_files_properties(${FILMOS}/fos_jpeg.c PROPERTIES COMPILE_DEFINITIONS
     "fos_jpeg_begin=fosj_begin;fos_jpeg_rows=fosj_rows;fos_jpeg_end=fosj_end;fos_jpeg_write=fosj_write")
 
-add_library(kiosk_core STATIC kc_core.c kc_port.c kc_out.c kc_sys.c)
+add_library(kiosk_core STATIC kc_core.c kc_photos.c kc_port.c kc_out.c kc_sys.c)
 target_include_directories(kiosk_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR} ${FILMOS})
 target_compile_definitions(kiosk_core PRIVATE MFILM_VERSION="${MFILM_VERSION}")
 target_link_libraries(kiosk_core PUBLIC darkroom Threads::Threads)
