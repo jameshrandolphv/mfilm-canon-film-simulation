@@ -52,6 +52,10 @@ static const float XYZ_1300D[3][3] = {
     { 0.6939f, -0.1016f, -0.0866f },
     { -0.4428f, 1.2473f, 0.2177f },
     { -0.1175f, 0.2178f, 0.6162f } };
+static const float XYZ_750D[3][3] = {
+    { 0.6362f, -0.0823f, -0.0847f },
+    { -0.4426f, 1.2109f, 0.2616f },
+    { -0.0743f, 0.1857f, 0.5635f } };
 static const float XYZ_EOSM[3][3] = {
     { 0.6602f, -0.0841f, -0.0939f },
     { -0.4472f, 1.2458f, 0.2247f },
@@ -97,6 +101,9 @@ static const float XYZ_EOSM[3][3] = {
 #elif defined(CONFIG_1300D)
 #define WHITE_LEVEL 13584
 #define XYZ_CAM XYZ_1300D
+#elif defined(CONFIG_750D)
+#define WHITE_LEVEL 15360
+#define XYZ_CAM XYZ_750D
 #elif defined(CONFIG_100D)
 #define WHITE_LEVEL 13583
 #define XYZ_CAM XYZ_EOSM
@@ -150,6 +157,9 @@ static const struct { const char *name; int white; const float (*xyz)[3]; } BODI
     { "Canon EOS 50D",                 15763, XYZ_50D },
     { "Canon EOS 5D Mark II",          15600, XYZ_5D2 },
     { "Canon EOS 7D",                  13584, XYZ_7D },
+    { "Canon EOS 750D",                15360, XYZ_750D },
+    { "Canon EOS Rebel T6i",           15360, XYZ_750D },
+    { "Canon EOS Kiss X8i",            15360, XYZ_750D },
 };
 
 #endif

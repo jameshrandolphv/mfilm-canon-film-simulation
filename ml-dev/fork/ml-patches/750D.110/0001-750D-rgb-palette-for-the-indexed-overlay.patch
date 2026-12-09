@@ -1,0 +1,61 @@
+From 6f17f49cf7ce6d9483865f998a28bb9198893204 Mon Sep 17 00:00:00 2001
+From: M-Film <mfilm@localhost>
+Date: Tue, 8 Dec 2026 20:45:23 -0500
+Subject: [PATCH] 750D: a palette of the caller's own for the indexed overlay
+ (bmp_set_rgb_palette)
+
+---
+ src/bmp.c | 17 +++++++++++++++++
+ src/bmp.h |  6 ++++++
+ 2 files changed, 23 insertions(+)
+
+diff --git a/src/bmp.c b/src/bmp.c
+index de9222e70..d46c01c09 100755
+--- a/src/bmp.c
++++ b/src/bmp.c
+@@ -340,8 +340,25 @@ static uint32_t indexed2uyvyLUT[COLOR_ORANGE + 1] = {
+ #endif
+ 
+ 
++#ifdef CONFIG_750D
++/* A whole 256-entry table in place of indexed2rgbLUT, for code that draws
++ * with colours of its own (M-Film's film OS): NULL puts ML's colours back.
++ * Entries of 0 leave Canon's pixel showing, as COLOR_EMPTY does. */
++static const uint32_t *indexed2rgb_override = NULL;
++
++void bmp_set_rgb_palette(const uint32_t *lut256)
++{
++    indexed2rgb_override = lut256;
++    ml_refresh_display_needed = 1;
++}
++#endif
++
+ uint32_t indexed2rgb(uint8_t color)
+ {
++#ifdef CONFIG_750D
++    if (indexed2rgb_override)
++        return indexed2rgb_override[color];
++#endif
+     if (color < RGB_LUT_SIZE)
+     {
+         return indexed2rgbLUT[color];
+diff --git a/src/bmp.h b/src/bmp.h
+index 0a79cda28..ee0632615 100755
+--- a/src/bmp.h
++++ b/src/bmp.h
+@@ -60,6 +60,12 @@ extern struct MARV *rgb_vram_info;
+  * but it breaks minimal builds that do not support compositor stuff.
+  */
+ extern struct MARV *_rgb_vram_info;
++
++#ifdef CONFIG_750D
++/** Draw the indexed overlay through a 256-entry ARGB table of the caller's
++ *  (kept by pointer, not copied); NULL goes back to ML's own colours. */
++void bmp_set_rgb_palette(const uint32_t *lut256);
++#endif
+ inline uint8_t *rgb_vram_preinit()
+ {
+ #ifdef CONFIG_COMPOSITOR_XCM
+-- 
+2.43.0
+
