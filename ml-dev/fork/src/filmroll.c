@@ -713,9 +713,39 @@ static void rgba_flush(int now)
     }
 }
 #define OVERLAY_VRAM() bmp_vram()
+
+/* There is no hold on Canon's screen here (the 750D, above), and Canon draws into the very layer
+ * ML's buffer is pushed to, so whatever Canon draws stays on the screen until ours goes over it
+ * again. A few of the layer's pixels, against what ours should have put there, tell when Canon has
+ * drawn: then ours goes back at once, not at the next 250 ms. 48 pixels a look, from places that
+ * move round the screen, so a box of Canon's anywhere is found within a few looks. */
+extern struct MARV *rgb_vram_info;
+uint32_t indexed2rgb(uint8_t color);
+static int rgba_overdrawn(void)
+{
+    static unsigned walk = 12345;
+    if (!rgb_vram_info || !rgb_vram_info->bitmap_data || !DISPLAY_IS_ON) return 0;
+    const uint32_t *rgb = (const uint32_t *) rgb_vram_info->bitmap_data;
+    const uint8_t *ix = bmp_vram() - BMP_HDMI_OFFSET;   /* the same layout, pixel for pixel (bmp.c) */
+    for (int k = 0; k < 48; k++)
+    {
+        walk = walk * 1103515245u + 12345u;
+        int x = (int) ((walk >> 8) % 720), y = (int) ((walk >> 20) % 480);
+        size_t n = BMP_HDMI_OFFSET + (size_t) y * BMPPITCH + (size_t) x;
+        uint32_t want = indexed2rgb(ix[n]);
+        if (want && rgb[n] != want) return 1;     /* ours is opaque there, and Canon's is on top */
+    }
+    return 0;
+}
+static void rgba_keep(void)
+{
+    if (rgba_overdrawn()) rgba_flush(1);
+    else rgba_flush(0);
+}
 #else
 #define FOS_RGBA 0
 #define rgba_flush(now) do { } while (0)
+#define rgba_keep() do { } while (0)
 #define OVERLAY_VRAM() bmp_vram_real()
 #endif
 
@@ -729,7 +759,9 @@ static void palette_ours()
 #if FOS_RGBA
     /* straight to RGB, so System > Screen colour's Canon / Rec.709 choice
      * (how Canon's YCbCr palette is read) has nothing to choose here */
-    rgba_lut[0] = 0;                    /* COLOR_EMPTY: Canon's pixel shows */
+    /* COLOR_EMPTY: in LiveView, the picture under it (the iris opening on it); outside it what is
+     * under is Canon's menu, in the same layer as ours, so there it's black, as the iris is */
+    rgba_lut[0] = lv ? 0 : 0xFF000000;
     for (int i = 1; i < 256; i++)
     {
         uint32_t rgb;
@@ -872,6 +904,9 @@ static void film_ui_close()
      * hides it. */
     if (!lv || FOS_RGBA) clrscr();
     palette_canon();
+#if FOS_RGBA
+    if (!(HUD_HOLDS && hud_enabled && roll_loaded)) redraw();    /* Canon's screen back, all of it */
+#endif
     if (lv) bmp_off();
     SetGUIRequestMode(0);
     msleep(100);
@@ -946,9 +981,11 @@ static void ui_task(int open)
     if (ui_after & AFTER_CANON_MENU)
     {
 #if FOS_RGBA
-        /* nothing of ours left in ML's buffer to be pushed over Canon's menu */
+        /* nothing of ours left in ML's buffer to be pushed over Canon's menu, and Canon draws all of
+         * its screen again: what ours left in the layer they share goes only when Canon draws over it */
         clrscr();
         rgba_flush(1);
+        redraw();
 #endif
         fake_simple_button(BGMT_MENU);
     }
@@ -999,7 +1036,7 @@ void fos_port_sleep(int ms)
     }
 #if FOS_RGBA
     uint32_t probe = 0;                 /* nothing else changes our table */
-    rgba_flush(0);
+    rgba_keep();
 #else
     uint32_t probe = shamem_read(LCD_Palette[3 * PALETTE_PROBE]);
 #endif
@@ -2085,7 +2122,7 @@ static void hud_step()
 #endif
         rgba_flush(1);
     }
-    rgba_flush(0);
+    rgba_keep();
 }
 
 /* ---------------------------------------------------------------- keys */
