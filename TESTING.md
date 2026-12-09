@@ -33,6 +33,7 @@ From the [latest release](../../releases/latest) (or the newest run under *Actio
 | Canon EOS 600D / Rebel T3i / Kiss X5 | 1.0.2 | `M-Film-<version>-camera-600D.102.zip` |
 | Canon EOS 650D / Rebel T4i / Kiss X6i | 1.0.4 | `M-Film-<version>-camera-650D.104.zip` |
 | Canon EOS 700D / Rebel T5i / Kiss X7i | 1.1.5 | `M-Film-<version>-camera-700D.115.zip` |
+| Canon EOS 750D / Rebel T6i / Kiss X8i | 1.1.0 | `M-Film-<version>-camera-750D.110.zip` |
 | Canon EOS 1100D / Rebel T3 / Kiss X50 | 1.0.5 | `M-Film-<version>-camera-1100D.105.zip` |
 | Canon EOS 1200D / Rebel T5 / Kiss X70 | 1.0.2 | `M-Film-<version>-camera-1200D.102.zip` |
 | Canon EOS 1300D / Rebel T6 / Kiss X80 | 1.1.0 | `M-Film-<version>-camera-1300D.110.zip` |
@@ -101,6 +102,33 @@ Good to know before you start:
   has reports of them damaging 1300Ds for good
   ([magiclantern_simplified#199](https://github.com/reticulatedpines/magiclantern_simplified/pull/199)).
   The M-Film zip leaves them out.
+
+### Canon EOS 750D
+
+The 750D (Rebel T6i, Kiss X8i) is the first DIGIC 6 camera M-Film builds for, on Magic Lantern's own 750D
+port. **No one has tried it on a camera yet**: the first person to try it is the tester. Magic Lantern
+on DIGIC 6 is young and does less than on the older cameras.
+
+- **Canon firmware 1.1.0.** Check *Firmware ver.* in Canon's menu before you start.
+- **Installed as in step 2**, with *Firmware ver.* → update: the zip has `ML-SETUP.FIR` for the 750D. You
+  don't need mlinstall. Don't put another camera's files on a 750D (a 1300D's `autoexec.bin` hangs it
+  at power on).
+- **The screen works differently here.** A 750D has no palette in its display, so the film OS draws
+  through Magic Lantern's colour table, with a camera patch (`ml-dev/fork/ml-patches/750D.110/`). If
+  the film OS's colours look wrong, or Canon's screen shows through it, take a photo of the screen and
+  say so.
+- **No meter needle on the HUD.** Magic Lantern doesn't know where the 750D keeps Canon's meter
+  reading yet, so the needle stays off. The shutter speed, the aperture and the frame count still show.
+- **Loading a roll doesn't change the camera's settings here.** On DIGIC 6, Magic Lantern changes only
+  a few of Canon's settings (auto power off and the shutter button), so ISO, white balance and picture
+  style stay as you set them, as on the 1300D. Set the white balance to Daylight yourself (Tungsten for a
+  tungsten film): the darkroom develops with the white balance the camera was on, and the film's look
+  comes when the roll is developed. Before this, the 750D showed an `ML ASSERT: PROP_LEN(206001e)` box
+  each time a roll was loaded: that was the picture style being refused.
+- **If it hangs at power on** (black screen, card light on or off): battery out, put the old card back.
+  Then send `ML/FILMROLL.LOG` and any `CRASH*.LOG` from the card, if there are any.
+- **First try plain Magic Lantern**, if you can: [Magic Lantern's 750D build](https://builds.magiclantern.fm/750D.html)
+  starting on its own tells us that a hang comes from M-Film and not from the port.
 
 ### Canon EOS M2
 

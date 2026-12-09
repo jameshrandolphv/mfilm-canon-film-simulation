@@ -1,0 +1,3 @@
+// the kiosk's icon on Windows: Explorer shows the first icon in the .exe, and GLFW (raylib's window)
+// puts the one called GLFW_ICON on the window and the taskbar
+GLFW_ICON ICON "@KIOSK_ICO@"

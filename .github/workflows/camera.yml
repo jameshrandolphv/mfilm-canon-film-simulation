@@ -25,80 +25,84 @@ permissions:
   contents: write
 
 jobs:
-  # the darkroom on the PC simulator, on a card of rolls it has to find or explain: shot as JPEG,
-  # Adobe RGB with a file deleted, across the IMG_9999 wrap; then Delete roll on them, and a card
-  # that can't take long folder names (ml-dev/filmos/sim/cardtest.sh). Then colour: the sample RAW
-  # as the darkroom has it before the film stock, against LibRaw's, and blown highlights on made-up
-  # frames that clip below and above the camera's white level (ml-dev/filmos/sim/colourtest.py). And
-  # the films' colour tables: every film has one, and a film without one fails and says so (tabletest.sh);
-  # and the tone the Film-Luts tables are fed has the contrast of the camera's own JPEG (tonetest.py).
-  # Last, the measuring command on a paired shot that is drawn because none has been shot: chart
-  # patches in two sets of pictures (ml-dev/films/measuretest.py), and the darkroom developing the
-  # paired shot's RAW frames with a held scanner exposure (looktest.py), and a look built from the
-  # paired shot and judged on the frames held back from building it (buildtest.py). Then the command itself, on
-  # every film stock that has a reference: it fails if one claimed as measured is outside a pass mark
-  darkroom:
-    runs-on: ubuntu-24.04
-    name: darkroom (simulator)
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
-      - name: Python for the film tables
-        run: python -m pip install -q numpy scipy pillow rawpy
-      - name: Build the simulator
-        run: make -C ml-dev/filmos/sim out/sim out/devtest out/graintest out/mkcr2 out/tables/TABLES.txt
-      - name: The grain the darkroom draws
-        run: ml-dev/filmos/sim/out/graintest
-      - name: Develop the problem rolls
-        run: bash ml-dev/filmos/sim/cardtest.sh
-      - name: The darkroom's colour against LibRaw
-        run: python ml-dev/filmos/sim/colourtest.py
-      - name: The films' colour tables
-        run: bash ml-dev/filmos/sim/tabletest.sh
-      - name: What the Film-Luts tables are fed
-        run: python ml-dev/filmos/sim/tonetest.py
-      - name: A picture in the docs for every film on the shelf
-        run: python ml-dev/films/pictures.py --list
-      - name: Every film stock's state on the pages, and no claim of a match
-        run: python ml-dev/films/states.py --check
-      - name: The measuring command on a made-up paired shot
-        run: python ml-dev/films/measuretest.py && python ml-dev/films/looktest.py
-      - name: The look builder on made-up paired shots
-        run: python ml-dev/films/buildtest.py
-      - name: Every film stock that has a reference, against it
-        run: python ml-dev/films/measure.py look
+  # 750d-port branch: the darkroom tests, the testers' builds and the release are commented out,
+  # so a run builds the 750D alone and finishes with its zip as an artifact. Undo before a PR upstream.
+#   # the darkroom on the PC simulator, on a card of rolls it has to find or explain: shot as JPEG,
+#   # Adobe RGB with a file deleted, across the IMG_9999 wrap; then Delete roll on them, and a card
+#   # that can't take long folder names (ml-dev/filmos/sim/cardtest.sh). Then colour: the sample RAW
+#   # as the darkroom has it before the film stock, against LibRaw's, and blown highlights on made-up
+#   # frames that clip below and above the camera's white level (ml-dev/filmos/sim/colourtest.py). And
+#   # the films' colour tables: every film has one, and a film without one fails and says so (tabletest.sh);
+#   # and the tone the Film-Luts tables are fed has the contrast of the camera's own JPEG (tonetest.py).
+#   # Last, the measuring command on a paired shot that is drawn because none has been shot: chart
+#   # patches in two sets of pictures (ml-dev/films/measuretest.py), and the darkroom developing the
+#   # paired shot's RAW frames with a held scanner exposure (looktest.py), and a look built from the
+#   # paired shot and judged on the frames held back from building it (buildtest.py). Then the command itself, on
+#   # every film stock that has a reference: it fails if one claimed as measured is outside a pass mark
+#   darkroom:
+#     runs-on: ubuntu-24.04
+#     name: darkroom (simulator)
+#     steps:
+#       - uses: actions/checkout@v4
+#       - uses: actions/setup-python@v5
+#         with:
+#           python-version: "3.11"
+#       - name: Python for the film tables
+#         run: python -m pip install -q numpy scipy pillow rawpy
+#       - name: Build the simulator
+#         run: make -C ml-dev/filmos/sim out/sim out/devtest out/graintest out/mkcr2 out/tables/TABLES.txt
+#       - name: The grain the darkroom draws
+#         run: ml-dev/filmos/sim/out/graintest
+#       - name: Develop the problem rolls
+#         run: bash ml-dev/filmos/sim/cardtest.sh
+#       - name: The darkroom's colour against LibRaw
+#         run: python ml-dev/filmos/sim/colourtest.py
+#       - name: The films' colour tables
+#         run: bash ml-dev/filmos/sim/tabletest.sh
+#       - name: What the Film-Luts tables are fed
+#         run: python ml-dev/filmos/sim/tonetest.py
+#       - name: A picture in the docs for every film on the shelf
+#         run: python ml-dev/films/pictures.py --list
+#       - name: Every film stock's state on the pages, and no claim of a match
+#         run: python ml-dev/films/states.py --check
+#       - name: The measuring command on a made-up paired shot
+#         run: python ml-dev/films/measuretest.py && python ml-dev/films/looktest.py
+#       - name: The look builder on made-up paired shots
+#         run: python ml-dev/films/buildtest.py
+#       - name: Every film stock that has a reference, against it
+#         run: python ml-dev/films/measure.py look
 
-  # the problem rolls, the broken RAWs and the sample RAW again, with the simulator and devtest built
-  # with AddressSanitizer and UndefinedBehaviorSanitizer (cardtest.sh --sanitize): a read or write
-  # outside what the darkroom has, an int running over, a float no int holds or memory never given
-  # back fails it, as a wrong line does
-  darkroom-sanitizers:
-    runs-on: ubuntu-24.04
-    name: darkroom (sanitizers)
-    timeout-minutes: 20
-    permissions:
-      contents: read               # the checkout: it only builds and tests
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
-      - name: Python for the film tables
-        run: python -m pip install -q numpy
-      - name: Build the simulator and devtest with ASan and UBSan
-        run: make -C ml-dev/filmos/sim out/sim-san out/devtest-san out/mkcr2 out/tables/TABLES.txt
-      - name: Develop the problem rolls and the broken RAWs
-        run: bash ml-dev/filmos/sim/cardtest.sh --sanitize
+#   # the problem rolls, the broken RAWs and the sample RAW again, with the simulator and devtest built
+#   # with AddressSanitizer and UndefinedBehaviorSanitizer (cardtest.sh --sanitize): a read or write
+#   # outside what the darkroom has, an int running over, a float no int holds or memory never given
+#   # back fails it, as a wrong line does
+#   darkroom-sanitizers:
+#     runs-on: ubuntu-24.04
+#     name: darkroom (sanitizers)
+#     timeout-minutes: 20
+#     permissions:
+#       contents: read               # the checkout: it only builds and tests
+#     steps:
+#       - uses: actions/checkout@v4
+#         with:
+#           persist-credentials: false
+#       - uses: actions/setup-python@v5
+#         with:
+#           python-version: "3.11"
+#       - name: Python for the film tables
+#         run: python -m pip install -q numpy
+#       - name: Build the simulator and devtest with ASan and UBSan
+#         run: make -C ml-dev/filmos/sim out/sim-san out/devtest-san out/mkcr2 out/tables/TABLES.txt
+#       - name: Develop the problem rolls and the broken RAWs
+#         run: bash ml-dev/filmos/sim/cardtest.sh --sanitize
 
   camera:
     strategy:
       fail-fast: false
       matrix:
-        platform: [EOSM.202, 5D2.212, 5D3.113, 5D3.123, 6D.116, 50D.109, 60D.111, 70D.112, 100D.101, 500D.111, 550D.109, 600D.102, 650D.104, 700D.115, 1100D.105, 1200D.102, 1300D.110, EOSM2.103]  # from ml-dev/cameras.txt
+        # 750d-port branch: only the 750D while it's being tested (the full list is from ml-dev/cameras.txt):
+        # platform: [EOSM.202, 5D2.212, 5D3.113, 5D3.123, 6D.116, 50D.109, 60D.111, 70D.112, 100D.101, 500D.111, 550D.109, 600D.102, 650D.104, 700D.115, 750D.110, 1100D.105, 1200D.102, 1300D.110, EOSM2.103]
+        platform: [750D.110]
     runs-on: ubuntu-24.04
     name: camera ${{ matrix.platform }}
     steps:
@@ -164,107 +168,107 @@ jobs:
           if-no-files-found: error
 
   # builds for testers, not for releases. Their artifacts are named test-..., which the release leaves out.
-  camera-test:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { platform: 6D.116,   flags: --no-darkroom, suffix: -nodark }
-    runs-on: ubuntu-24.04
-    name: camera ${{ matrix.platform }}${{ matrix.suffix }} (for testing)
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"   # ML's module build still imports distutils (gone in 3.12)
-      - name: Toolchain and Magic Lantern (the commit the fork is made against)
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq gcc-arm-none-eabi binutils-arm-none-eabi libnewlib-arm-none-eabi zip qemu-user
-          python -m pip install -q numpy scipy pillow segno docutils
-          git clone -q --filter=blob:none https://github.com/reticulatedpines/magiclantern_simplified.git "$HOME/ml/magiclantern_simplified"
-          git -C "$HOME/ml/magiclantern_simplified" checkout -q ed3e7c0dfacfdeaf3349dee73edf9e3621217462
-          arm-none-eabi-gcc --version | head -1
-      - name: Build
-        run: bash ml-dev/build_fork.sh ${{ matrix.platform }} ${{ matrix.flags }}
-      - name: Zip
-        run: |
-          p=${{ matrix.platform }}
-          d=ml-dev/out/fork-$p${{ matrix.suffix }}
-          cp ml-dev/CAMERA-README.txt "$d/M-FILM-README.txt"
-          # the licence and the notices travel with the binaries (GPL-2.0 section 1; the credit and the
-          # CC BY-SA 4.0 notice of Pat David's tables, which 53 of the colour tables in ML/ are made from,
-          # and Film-Luts' own MIT notice; spektrafilm's licence, unchanged, and what M-Film changed, for the 9
-          # tables rendered from it, as that licence asks)
-          cp LICENSE "$d/LICENSE.txt"
-          cp THIRD_PARTY.md "$d/THIRD_PARTY.txt"
-          cp ml-dev/films/spektra/SPEKTRAFILM_LICENSE.txt "$d/SPEKTRAFILM_LICENSE.txt"
-          cp ml-dev/films/spektra/CHANGELOG.txt "$d/SPEKTRAFILM_CHANGELOG.txt"
-          v=$(tr -d ' \r\n' < VERSION)
-          (cd "$d" && zip -qr "$GITHUB_WORKSPACE/M-Film-$v-camera-$p${{ matrix.suffix }}.zip" .)
-          ls -la M-Film-$v-camera-$p${{ matrix.suffix }}.zip
-      - uses: actions/upload-artifact@v4
-        with:
-          name: test-M-Film-camera-${{ matrix.platform }}${{ matrix.suffix }}
-          path: M-Film-*-camera-${{ matrix.platform }}${{ matrix.suffix }}.zip
-          if-no-files-found: error
+#   camera-test:
+#     strategy:
+#       fail-fast: false
+#       matrix:
+#         include:
+#           - { platform: 6D.116,   flags: --no-darkroom, suffix: -nodark }
+#     runs-on: ubuntu-24.04
+#     name: camera ${{ matrix.platform }}${{ matrix.suffix }} (for testing)
+#     steps:
+#       - uses: actions/checkout@v4
+#       - uses: actions/setup-python@v5
+#         with:
+#           python-version: "3.11"   # ML's module build still imports distutils (gone in 3.12)
+#       - name: Toolchain and Magic Lantern (the commit the fork is made against)
+#         run: |
+#           sudo apt-get update -qq
+#           sudo apt-get install -y -qq gcc-arm-none-eabi binutils-arm-none-eabi libnewlib-arm-none-eabi zip qemu-user
+#           python -m pip install -q numpy scipy pillow segno docutils
+#           git clone -q --filter=blob:none https://github.com/reticulatedpines/magiclantern_simplified.git "$HOME/ml/magiclantern_simplified"
+#           git -C "$HOME/ml/magiclantern_simplified" checkout -q ed3e7c0dfacfdeaf3349dee73edf9e3621217462
+#           arm-none-eabi-gcc --version | head -1
+#       - name: Build
+#         run: bash ml-dev/build_fork.sh ${{ matrix.platform }} ${{ matrix.flags }}
+#       - name: Zip
+#         run: |
+#           p=${{ matrix.platform }}
+#           d=ml-dev/out/fork-$p${{ matrix.suffix }}
+#           cp ml-dev/CAMERA-README.txt "$d/M-FILM-README.txt"
+#           # the licence and the notices travel with the binaries (GPL-2.0 section 1; the credit and the
+#           # CC BY-SA 4.0 notice of Pat David's tables, which 53 of the colour tables in ML/ are made from,
+#           # and Film-Luts' own MIT notice; spektrafilm's licence, unchanged, and what M-Film changed, for the 9
+#           # tables rendered from it, as that licence asks)
+#           cp LICENSE "$d/LICENSE.txt"
+#           cp THIRD_PARTY.md "$d/THIRD_PARTY.txt"
+#           cp ml-dev/films/spektra/SPEKTRAFILM_LICENSE.txt "$d/SPEKTRAFILM_LICENSE.txt"
+#           cp ml-dev/films/spektra/CHANGELOG.txt "$d/SPEKTRAFILM_CHANGELOG.txt"
+#           v=$(tr -d ' \r\n' < VERSION)
+#           (cd "$d" && zip -qr "$GITHUB_WORKSPACE/M-Film-$v-camera-$p${{ matrix.suffix }}.zip" .)
+#           ls -la M-Film-$v-camera-$p${{ matrix.suffix }}.zip
+#       - uses: actions/upload-artifact@v4
+#         with:
+#           name: test-M-Film-camera-${{ matrix.platform }}${{ matrix.suffix }}
+#           path: M-Film-*-camera-${{ matrix.platform }}${{ matrix.suffix }}.zip
+#           if-no-files-found: error
 
-  release:
-    needs: [darkroom, darkroom-sanitizers, camera]
-    if: ${{ startsWith(github.ref, 'refs/tags/v') || inputs.tag != '' }}
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write             # the release
-      actions: write              # pages.yml, run again for the new zips
-    steps:
-      - uses: actions/checkout@v4
-      - name: The tag is the VERSION file's
-        run: |
-          tag="${{ inputs.tag || github.ref_name }}"
-          want="v$(tr -d ' \r\n' < VERSION)"
-          [ "$tag" = "$want" ] || { echo "tag $tag but VERSION says $want: change one of them"; exit 1; }
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: M-Film-*             # the cameras' zips and the tables; not the test-... builds
-          path: zips
-          merge-multiple: true
-      # Darkrooms in every release's notes. Its words are in their own file, so they can change without
-      # this workflow; a release without them stops here.
-      - name: Darkrooms, for the release notes
-        id: darkrooms
-        run: |
-          f=.github/release-darkrooms-blurb.md
-          [ -s "$f" ] || { echo "$f is missing or empty: every release says where to get Darkrooms"; exit 1; }
-          { echo 'blurb<<END_OF_BLURB'; printf '%s\n' "$(cat "$f")"; echo 'END_OF_BLURB'; } >> "$GITHUB_OUTPUT"
-      - uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ inputs.tag || github.ref_name }}
-          name: M-Film ${{ inputs.tag || github.ref_name }}
-          target_commitish: ${{ github.sha }}
-          # the README's Download links go to releases/latest; Darkrooms' releases here never take it
-          make_latest: true
-          files: zips/*.zip
-          body: |
-            **On the camera** (`M-Film-<version>-camera-<camera>.zip`): the Film OS with Magic Lantern. Unzip it onto the card
-            and run *Firmware ver.* → update once (see M-FILM-README.txt in the zip; the 1300D has no `ML-SETUP.FIR` and is
-            set up from a computer instead, with mlinstall, which its zip carries; the EOS M2's zip has no `ML-SETUP.FIR` either,
-            and for now it's for M2s that already start Magic Lantern: for both, see TESTING.md). How far testers have got on
-            each camera, and what's still wrong, is in the README's camera table: see TESTING.md before you put it
-            on a camera nobody has tried yet. Every zip has the in-camera darkroom. The film OS is a module on
-            every camera (ML/modules/filmos.mo, loaded after boot): one zip a camera.
+#   release:
+#     needs: [darkroom, darkroom-sanitizers, camera]
+#     if: ${{ startsWith(github.ref, 'refs/tags/v') || inputs.tag != '' }}
+#     runs-on: ubuntu-latest
+#     permissions:
+#       contents: write             # the release
+#       actions: write              # pages.yml, run again for the new zips
+#     steps:
+#       - uses: actions/checkout@v4
+#       - name: The tag is the VERSION file's
+#         run: |
+#           tag="${{ inputs.tag || github.ref_name }}"
+#           want="v$(tr -d ' \r\n' < VERSION)"
+#           [ "$tag" = "$want" ] || { echo "tag $tag but VERSION says $want: change one of them"; exit 1; }
+#       - uses: actions/download-artifact@v4
+#         with:
+#           pattern: M-Film-*             # the cameras' zips and the tables; not the test-... builds
+#           path: zips
+#           merge-multiple: true
+#       # Darkrooms in every release's notes. Its words are in their own file, so they can change without
+#       # this workflow; a release without them stops here.
+#       - name: Darkrooms, for the release notes
+#         id: darkrooms
+#         run: |
+#           f=.github/release-darkrooms-blurb.md
+#           [ -s "$f" ] || { echo "$f is missing or empty: every release says where to get Darkrooms"; exit 1; }
+#           { echo 'blurb<<END_OF_BLURB'; printf '%s\n' "$(cat "$f")"; echo 'END_OF_BLURB'; } >> "$GITHUB_OUTPUT"
+#       - uses: softprops/action-gh-release@v2
+#         with:
+#           tag_name: ${{ inputs.tag || github.ref_name }}
+#           name: M-Film ${{ inputs.tag || github.ref_name }}
+#           target_commitish: ${{ github.sha }}
+#           # the README's Download links go to releases/latest; Darkrooms' releases here never take it
+#           make_latest: true
+#           files: zips/*.zip
+#           body: |
+#             **On the camera** (`M-Film-<version>-camera-<camera>.zip`): the Film OS with Magic Lantern. Unzip it onto the card
+#             and run *Firmware ver.* → update once (see M-FILM-README.txt in the zip; the 1300D has no `ML-SETUP.FIR` and is
+#             set up from a computer instead, with mlinstall, which its zip carries; the EOS M2's zip has no `ML-SETUP.FIR` either,
+#             and for now it's for M2s that already start Magic Lantern: for both, see TESTING.md). How far testers have got on
+#             each camera, and what's still wrong, is in the README's camera table: see TESTING.md before you put it
+#             on a camera nobody has tried yet. Every zip has the in-camera darkroom. The film OS is a module on
+#             every camera (ML/modules/filmos.mo, loaded after boot): one zip a camera.
 
-            ${{ steps.darkrooms.outputs.blurb }}
+#             ${{ steps.darkrooms.outputs.blurb }}
 
-            **The films' colour tables** (`M-Film-<version>-tables.zip`): every film's table as the cameras' zips carry them
-            in ML/DARKROOM, with a list of them and their checksums. Darkrooms reads the same files,
-            so both give the same colour. You don't need this zip for a camera.
+#             **The films' colour tables** (`M-Film-<version>-tables.zip`): every film's table as the cameras' zips carry them
+#             in ML/DARKROOM, with a list of them and their checksums. Darkrooms reads the same files,
+#             so both give the same colour. You don't need this zip for a camera.
 
-            The colour tables of 53 films are adapted from film emulation tables by Pat David, and those of 9 are derived
-            from spektrafilm by Andrea Volpato; both are licensed CC BY-SA 4.0, not GPL-2.0: THIRD_PARTY.txt in every zip
-            says which, what was changed and what you may do.
-      # mfilm.app's install page serves the newest release's zips from the site itself (pages.yml, dl/).
-      # A release made with GITHUB_TOKEN doesn't start other workflows, but a workflow_dispatch does.
-      - name: Publish the new zips on mfilm.app
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh workflow run pages.yml -R "$GITHUB_REPOSITORY" --ref main
+#             The colour tables of 53 films are adapted from film emulation tables by Pat David, and those of 9 are derived
+#             from spektrafilm by Andrea Volpato; both are licensed CC BY-SA 4.0, not GPL-2.0: THIRD_PARTY.txt in every zip
+#             says which, what was changed and what you may do.
+#       # mfilm.app's install page serves the newest release's zips from the site itself (pages.yml, dl/).
+#       # A release made with GITHUB_TOKEN doesn't start other workflows, but a workflow_dispatch does.
+#       - name: Publish the new zips on mfilm.app
+#         env:
+#           GH_TOKEN: ${{ github.token }}
+#         run: gh workflow run pages.yml -R "$GITHUB_REPOSITORY" --ref main

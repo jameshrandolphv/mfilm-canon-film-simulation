@@ -1,0 +1,149 @@
+name: M-Film Print Kiosk
+
+# The camera's darkroom as a desktop program (ml-dev/kiosk): built for macOS (one app for Apple
+# silicon and Intel Macs) and Windows, each with its command line version, and checked to develop
+# as the camera does (ml-dev/kiosk/test.sh). The zips are the run's artifacts:
+#   Actions > "M-Film Print Kiosk" > Run workflow, or any push that touches the kiosk or the darkroom.
+#
+# A push builds on main; a branch builds through its pull request (one run a push, not one for the
+# push and one for the pull request), or with Run workflow. A newer push stops the run before it.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ["ml-dev/kiosk/**", "ml-dev/filmos/**", "VERSION", ".github/workflows/kiosk.yml"]
+  pull_request:
+    paths: ["ml-dev/kiosk/**", "ml-dev/filmos/**", "VERSION", ".github/workflows/kiosk.yml"]
+
+concurrency:
+  group: kiosk-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  # the kiosk's prints against the camera darkroom's, pixel for pixel, on the simulator's card
+  same-as-camera:
+    runs-on: ubuntu-24.04
+    name: develops as the camera does
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Python for the film tables and the check
+        run: python -m pip install -q numpy scipy pillow
+      - name: Prints at each size against devtest's, and PNG against TIFF
+        run: bash ml-dev/kiosk/test.sh build-test
+
+  # the films the kiosk prints photos with (any camera's card): the film list and every film's
+  # colour table, made as the camera's build makes them (ml-dev/filmos/sim), once for both apps
+  films:
+    runs-on: ubuntu-24.04
+    name: the films
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Python for the film tables
+        run: python -m pip install -q numpy scipy
+      - name: Film list and colour tables
+        run: |
+          make -s -C ml-dev/filmos/sim out/FOSFILMS.BIN out/tables/TABLES.txt
+          mkdir -p films
+          cp ml-dev/filmos/sim/out/FOSFILMS.BIN ml-dev/filmos/sim/out/tables/*.LUT films/
+          ls films | wc -l
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kiosk-films
+          path: films
+          if-no-files-found: error
+
+  macos:
+    needs: films
+    runs-on: macos-15          # Apple silicon; macos-14 is retired, and macos-latest (the newest image) sat waiting for a runner
+    name: macOS app
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: kiosk-films
+          path: films
+      - name: Build (Apple silicon and Intel in one app)
+        env:
+          COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          cmake -S ml-dev/kiosk -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" \
+                -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 -DKIOSK_COMMIT=$(echo "$COMMIT" | cut -c1-7)
+          cmake --build build -j
+      - name: Package
+        run: |
+          v=$(tr -d ' \r\n' < VERSION)
+          mkdir -p pkg
+          cp -R "build/M-Film Print Kiosk.app" pkg/
+          cp -R films "pkg/M-Film Print Kiosk.app/Contents/Resources/films"
+          cp build/mfilm-kiosk-cli pkg/
+          # signed for this computer only ("ad hoc"): macOS runs nothing unsigned on Apple silicon.
+          # Not notarized, so the first time it's opened: README-KIOSK.txt says how.
+          codesign --force --deep --sign - "pkg/M-Film Print Kiosk.app"
+          codesign --force --sign - pkg/mfilm-kiosk-cli
+          cp ml-dev/kiosk/README-KIOSK.txt pkg/
+          cp LICENSE pkg/LICENSE.txt
+          cp ml-dev/filmos/fonts/OFL.txt pkg/BARLOW-OFL.txt
+          lipo -info "pkg/M-Film Print Kiosk.app/Contents/MacOS/M-Film Print Kiosk"
+          ditto -c -k --keepParent pkg "M-Film-Print-Kiosk-$v-macOS.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: M-Film-Print-Kiosk-macOS
+          path: M-Film-Print-Kiosk-*-macOS.zip
+          if-no-files-found: error
+
+  windows:
+    needs: films
+    runs-on: windows-latest
+    name: Windows app
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: kiosk-films
+          path: films
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          install: >-
+            git zip
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+      - name: Build
+        env:
+          COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          cmake -S ml-dev/kiosk -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DKIOSK_COMMIT=$(echo "$COMMIT" | cut -c1-7)
+          cmake --build build
+      - name: Package
+        run: |
+          v=$(tr -d ' \r\n' < VERSION)
+          mkdir -p pkg
+          cp build/mfilm-kiosk.exe "pkg/M-Film Print Kiosk.exe"
+          cp build/mfilm-kiosk-cli.exe pkg/
+          cp -R films pkg/films
+          cp ml-dev/kiosk/README-KIOSK.txt pkg/
+          cp LICENSE pkg/LICENSE.txt
+          cp ml-dev/filmos/fonts/OFL.txt pkg/BARLOW-OFL.txt
+          # one .exe, nothing beside it: it must need no DLL from MSYS2 (linked -static)
+          if ldd "pkg/M-Film Print Kiosk.exe" pkg/mfilm-kiosk-cli.exe | grep -iE "ucrt64|msys"; then
+              echo "needs MSYS2's DLLs: it won't start on another PC"; exit 1
+          fi
+          (cd pkg && zip -qr "../M-Film-Print-Kiosk-$v-Windows.zip" .)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: M-Film-Print-Kiosk-Windows
+          path: M-Film-Print-Kiosk-*-Windows.zip
+          if-no-files-found: error

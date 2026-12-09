@@ -446,6 +446,13 @@ struct fos_dev
 
     /* where the time goes, for the log */
     int ms[ST_COUNT], t_mark, t_stage;
+
+#ifdef FOS_DNG
+    /* a DNG (parse_dng): its own colours, black and colour pattern, where a CR2 has its body's */
+    int dng, dng_rphase, dng_w, dng_h;
+    float black_fixed;
+    float xyz_own[3][3];
+#endif
 };
 
 /* Which raw rows are red-green: LibRaw has every Canon here RGGB from the
@@ -564,10 +571,18 @@ static unsigned tiff_tag(struct fos_dev *d, unsigned ifd, int tag, unsigned *cou
     return 0;
 }
 
+#ifdef FOS_DNG
+static int parse_dng(struct fos_dev *d, unsigned ifd0);
+#endif
+
 static int parse_tiff(struct fos_dev *d)
 {
     uint8_t h[16];
     if (!read_at(d, 0, h, 16)) return fail(d, "can't read the file");
+#ifdef FOS_DNG
+    if (h[0] == 'I' && h[1] == 'I' && h[2] == 42 && h[3] == 0 && !(h[8] == 'C' && h[9] == 'R'))
+        return parse_dng(d, u32le(h + 4));
+#endif
     if (h[0] != 'I' || h[1] != 'I' || h[8] != 'C' || h[9] != 'R') return fail(d, "not a CR2 file");
     unsigned ifd0 = u32le(h + 4), raw_ifd = u32le(h + 12);
     unsigned o = tiff_tag(d, ifd0, 0x0112, 0);
@@ -648,6 +663,175 @@ static int parse_tiff(struct fos_dev *d)
     }
     return 1;
 }
+
+#ifdef FOS_DNG
+/* ---- DNG (the computer's build: FOS_DNG). A DNG names everything a developer needs in its own
+ * tags, where a CR2 leaves it to a table of bodies: the sensor's colours (ColorMatrix, XYZ ->
+ * camera, as the table's Adobe matrices), the black and white levels, the white balance the
+ * camera was on (AsShotNeutral), the picture's area and the colour pattern. Read here: a Bayer
+ * sensor's RAW as one strip of lossless JPEG (the Leica M10's, with or without its "compressed"
+ * option off), little-endian. Tiles (Adobe's converter), uncompressed data, a linearisation table
+ * and other patterns are refused by name. */
+
+/* a tag's entry: its type, its count, and where its value is (in the entry for 4 bytes or fewer) */
+static int tiff_entry(struct fos_dev *d, unsigned ifd, int tag, int *type, unsigned *count, unsigned *at)
+{
+    static const uint8_t size[13] = { 0, 1, 1, 2, 4, 8, 1, 1, 2, 4, 8, 4, 8 };
+    uint8_t n2[2], e[12];
+    if (!read_at(d, ifd, n2, 2)) return 0;
+    int n = u16le(n2);
+    for (int i = 0; i < n && i < 400; i++)
+    {
+        if (!read_at(d, ifd + 2 + 12 * i, e, 12)) return 0;
+        if (u16le(e) != tag) continue;
+        int ty = u16le(e + 2);
+        unsigned cnt = u32le(e + 4);
+        if (ty < 1 || ty > 12 || cnt > 1u << 20) return 0;
+        *type = ty;
+        *count = cnt;
+        *at = size[ty] * cnt <= 4 ? ifd + 2 + 12 * i + 8 : u32le(e + 8);
+        return 1;
+    }
+    return 0;
+}
+
+/* the i-th of a tag's values, as a number; def when the tag is absent or shorter */
+static double tiff_num(struct fos_dev *d, unsigned ifd, int tag, unsigned i, double def)
+{
+    int type;
+    unsigned cnt, at;
+    uint8_t b[8];
+    if (!tiff_entry(d, ifd, tag, &type, &cnt, &at) || i >= cnt) return def;
+    static const uint8_t size[13] = { 0, 1, 1, 2, 4, 8, 1, 1, 2, 4, 8, 4, 8 };
+    if (!read_at(d, at + size[type] * i, b, size[type])) return def;
+    switch (type)
+    {
+        case 1: case 7: return b[0];
+        case 6: return (int8_t) b[0];
+        case 3: return u16le(b);
+        case 8: return (int16_t) u16le(b);
+        case 4: return u32le(b);
+        case 9: return (int32_t) u32le(b);
+        case 5: return u32le(b + 4) ? (double) u32le(b) / u32le(b + 4) : def;
+        case 10: return u32le(b + 4) ? (double) (int32_t) u32le(b) / (int32_t) u32le(b + 4) : def;
+        case 11: { float f; memcpy(&f, b, 4); return f; }
+        case 12: { double f; memcpy(&f, b, 8); return f; }
+    }
+    return def;
+}
+
+static unsigned tiff_count(struct fos_dev *d, unsigned ifd, int tag)
+{
+    int type;
+    unsigned cnt, at;
+    return tiff_entry(d, ifd, tag, &type, &cnt, &at) ? cnt : 0;
+}
+
+/* the IFD with the sensor's RAW: the first one (IFD0, or one of its SubIFDs) that is the full
+ * picture (NewSubFileType 0) of a colour filter array (Photometric 32803) */
+static unsigned dng_raw_ifd(struct fos_dev *d, unsigned ifd0)
+{
+    if ((unsigned) tiff_num(d, ifd0, 254, 0, 0) == 0 && (unsigned) tiff_num(d, ifd0, 262, 0, 0) == 32803) return ifd0;
+    unsigned n = tiff_count(d, ifd0, 330);
+    for (unsigned i = 0; i < n && i < 16; i++)
+    {
+        unsigned sub = (unsigned) tiff_num(d, ifd0, 330, i, 0);
+        if (sub && sub <= FILE_MAX && (unsigned) tiff_num(d, sub, 254, 0, 0) == 0
+            && (unsigned) tiff_num(d, sub, 262, 0, 0) == 32803)
+            return sub;
+    }
+    return 0;
+}
+
+static int parse_dng(struct fos_dev *d, unsigned ifd0)
+{
+    if (ifd0 > FILE_MAX || !tiff_count(d, ifd0, 50706)) return fail(d, "not a CR2 or DNG file");
+    d->dng = 1;
+    unsigned o = (unsigned) tiff_num(d, ifd0, 0x0112, 0, 1);
+    d->orient = o >= 1 && o <= 8 ? (int) o : 1;
+    unsigned raw = dng_raw_ifd(d, ifd0);
+    if (!raw) return fail(d, "no Bayer RAW in this DNG");
+    if (tiff_count(d, raw, 322) || tiff_count(d, raw, 324)) return fail(d, "a tiled DNG (as Adobe's converter writes): not read yet");
+    int comp = (int) tiff_num(d, raw, 259, 0, 1);
+    if (comp != 7) return fail(d, comp == 1 ? "an uncompressed DNG: not read yet" : "this DNG's compression isn't lossless JPEG");
+    if ((int) tiff_num(d, raw, 277, 0, 1) != 1) return fail(d, "not a one-colour-a-pixel RAW");
+    if (tiff_count(d, raw, 50712)) return fail(d, "a DNG with a linearisation table: not read yet");
+    if (tiff_count(d, raw, 273) != 1) return fail(d, "a DNG in more than one strip: not read yet");
+    unsigned off = (unsigned) tiff_num(d, raw, 273, 0, 0), len = (unsigned) tiff_num(d, raw, 279, 0, 0);
+    if (!off || off > FILE_MAX) return fail(d, "can't read the RAW");
+    d->file_pos = (int) off;
+    d->file_end = (int) (len && len <= FILE_MAX - off ? off + len : FILE_MAX);
+    d->slices[0] = 0;
+    d->dng_w = (int) tiff_num(d, raw, 256, 0, 0);
+    d->dng_h = (int) tiff_num(d, raw, 257, 0, 0);
+
+    /* the colour pattern, from the active area's corner: a Bayer one, red on an even column */
+    if ((int) tiff_num(d, raw, 33421, 0, 2) != 2 || (int) tiff_num(d, raw, 33421, 1, 2) != 2 || tiff_count(d, raw, 33422) != 4)
+        return fail(d, "not a 2 x 2 colour pattern");
+    int cfa[4], pr = -1, pc = -1, nb = 0, ng = 0;
+    for (int i = 0; i < 4; i++)
+    {
+        cfa[i] = (int) tiff_num(d, raw, 33422, i, 9);
+        if (cfa[i] == 0) { pr = i >> 1; pc = i & 1; }
+        nb += cfa[i] == 2;
+        ng += cfa[i] == 1;
+    }
+    if (pr < 0 || nb != 1 || ng != 2 || cfa[3 - (pr * 2 + pc)] != 2) return fail(d, "not a Bayer colour pattern");
+    int aa_t = (int) tiff_num(d, raw, 50829, 0, 0), aa_l = (int) tiff_num(d, raw, 50829, 1, 0);
+    int aa_b = (int) tiff_num(d, raw, 50829, 2, d->dng_h), aa_r = (int) tiff_num(d, raw, 50829, 3, d->dng_w);
+    if ((aa_l + pc) & 1) return fail(d, "red on odd columns: not read yet");
+    d->dng_rphase = (aa_t + pr) & 1;
+    /* the picture: the default crop, in the active area */
+    d->crop_l = aa_l + (int) tiff_num(d, raw, 50719, 0, 0);
+    d->crop_t = aa_t + (int) tiff_num(d, raw, 50719, 1, 0);
+    d->crop_w = (int) tiff_num(d, raw, 50720, 0, aa_r - aa_l);
+    d->crop_h = (int) tiff_num(d, raw, 50720, 1, aa_b - aa_t);
+    d->ob_l = d->ob_r = 0;                  /* no masked columns to measure: the black is named */
+
+    /* the levels: the black the mean of its repeat (its deltas left out), the white as named */
+    unsigned nbl = tiff_count(d, raw, 50714);
+    double bl = 0;
+    for (unsigned i = 0; i < nbl && i < 16; i++) bl += tiff_num(d, raw, 50714, i, 0);
+    d->black_fixed = nbl ? (float) (bl / (nbl < 16 ? nbl : 16)) : 0;
+    int bps = (int) tiff_num(d, raw, 258, 0, 16);
+    d->white = (int) tiff_num(d, raw, 50717, 0, (1 << (bps > 16 ? 16 : bps)) - 1);
+    if (d->white <= d->black_fixed + 64) return fail(d, "the DNG's white level is below its black");
+
+    /* the sensor's colours: the matrix for daylight (D65, illuminant 21), as a CR2's table has,
+     * else the second one, else the first */
+    int ill1 = (int) tiff_num(d, ifd0, 50778, 0, 0), ill2 = (int) tiff_num(d, ifd0, 50779, 0, 0);
+    int tag = ill2 == 21 || (ill1 != 21 && tiff_count(d, ifd0, 50722) == 9) ? 50722 : 50721;
+    if (tiff_count(d, ifd0, tag) != 9) return fail(d, "no colour matrix in this DNG");
+    for (int i = 0; i < 9; i++) d->xyz_own[i / 3][i % 3] = (float) tiff_num(d, ifd0, tag, i, 0);
+    d->xyz = (const float (*)[3]) d->xyz_own;
+
+    /* the white balance the camera was on: AsShotNeutral is the camera's colour of white,
+     * so its multipliers are the inverse, green 1024 as Canon writes its own */
+    d->wb[0] = d->wb[1] = d->wb[2] = 0;
+    if (tiff_count(d, ifd0, 50728) == 3)
+    {
+        double n[3];
+        for (int i = 0; i < 3; i++) n[i] = tiff_num(d, ifd0, 50728, i, 0);
+        if (n[0] > 0 && n[1] > 0 && n[2] > 0)
+        {
+            d->wb[0] = (int) (1024 * n[1] / n[0] + 0.5);
+            d->wb[1] = 1024;
+            d->wb[2] = (int) (1024 * n[1] / n[2] + 0.5);
+        }
+    }
+    char msg[200], model[40] = "";
+    unsigned mc = tiff_count(d, ifd0, 0x0110);
+    int type;
+    unsigned cnt, at;
+    if (mc && mc < sizeof(model) && tiff_entry(d, ifd0, 0x0110, &type, &cnt, &at)) read_at(d, at, model, (int) mc);
+    model[sizeof(model) - 1] = 0;
+    snprintf(msg, sizeof(msg), "dev: DNG from %s: black %.1f, white %d, matrix %s, balance %d %d %d, colour pattern %d%d%d%d",
+             model, (double) d->black_fixed, d->white, tag == 50722 ? "2" : "1", d->wb[0], d->wb[1], d->wb[2],
+             cfa[0], cfa[1], cfa[2], cfa[3]);
+    fos_port_log(msg);
+    return 1;
+}
+#endif
 
 /* a Huffman table from its counts (the codes of each length) and its values
  * (a difference's size in bits); 0 for a table no encoder writes, as a
@@ -849,6 +1033,14 @@ static int setup_maps(struct fos_dev *d)
         d->ob_l = 0; d->ob_r = d->crop_l - 1;
     }
     if (d->ob_r > d->crop_l - 20) d->ob_r = d->crop_l - 20;
+#ifdef FOS_DNG
+    if (d->dng)
+    {
+        if (d->raw_w != d->dng_w || d->raw_h != d->dng_h) return fail(d, "the DNG's RAW isn't the size it says");
+        d->rphase = d->dng_rphase;
+    }
+    else
+#endif
     d->rphase = row_phase(d->raw_w, d->raw_h);
     int portrait = d->orient == 6 || d->orient == 8;
     d->rows_axis_x = portrait;
@@ -1694,6 +1886,9 @@ static void setup_colour(struct fos_dev *d)
     inv[2][2] = (m[0][0] * m[1][1] - m[0][1] * m[1][0]) / det;
 
     float black = d->black_n ? (float) d->black_sum / (float) d->black_n : 2048;
+#ifdef FOS_DNG
+    if (d->dng) black = d->black_fixed;
+#endif
     if (black < 0 || black > d->white / 2) black = 2048;     /* a damaged file */
     d->black16 = (int) (black * 16 + 0.5f);
     /* a blown pixel is neutral when every colour is cut at what the least
