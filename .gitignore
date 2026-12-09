@@ -31,3 +31,6 @@ site/fos/
 # the newest release's camera zips, for the install page (pages.yml, ml-dev/filmos/web/dl.py)
 site/dl/
 ml-dev/filmos/web/out/
+
+# the kiosk's builds (cmake -B build, ml-dev/kiosk/test.sh)
+ml-dev/kiosk/build*/

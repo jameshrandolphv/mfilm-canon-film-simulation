@@ -1,0 +1,88 @@
+# M-Film Print Kiosk: the camera's darkroom on a Mac or a Windows PC (README.md)
+#
+#   cmake -S ml-dev/kiosk -B build -DCMAKE_BUILD_TYPE=Release
+#   cmake --build build
+#
+# Two programs: mfilm-kiosk (the window; raylib, fetched at configure time) and mfilm-kiosk-cli
+# (the same without a window). -DKIOSK_GUI=OFF builds the command line one alone, with nothing
+# fetched. Windows: MinGW-w64 (MSYS2), as .github/workflows/kiosk.yml does.
+cmake_minimum_required(VERSION 3.16)
+project(mfilm_kiosk C)
+
+option(KIOSK_GUI "Build the window (needs raylib, fetched from GitHub)" ON)
+
+set(CMAKE_C_STANDARD 99)
+set(CMAKE_C_EXTENSIONS ON)
+if(NOT CMAKE_BUILD_TYPE)
+    set(CMAKE_BUILD_TYPE Release)
+endif()
+
+set(FILMOS ${CMAKE_CURRENT_SOURCE_DIR}/../filmos)
+file(READ ${CMAKE_CURRENT_SOURCE_DIR}/../../VERSION MFILM_VERSION)
+string(STRIP "${MFILM_VERSION}" MFILM_VERSION)
+
+find_package(Threads REQUIRED)
+
+# the camera's darkroom, as the camera builds it (no FOS_DEV_TEST): it reads the card's film
+# tables and spreads its grain through the camera's plates, so a print is the camera's own
+add_library(darkroom STATIC
+    ${FILMOS}/fos_dev.c ${FILMOS}/fos_lab.c ${FILMOS}/fos_print.c ${FILMOS}/fos_looks.c
+    ${FILMOS}/fos_film.c ${FILMOS}/fos_gfx.c ${FILMOS}/fos_jpeg.c)
+target_include_directories(darkroom PUBLIC ${FILMOS})
+target_compile_definitions(darkroom PRIVATE MFILM_VERSION="${MFILM_VERSION}")
+# the camera's JPEG encoder under names of its own: kc_out.c takes fos_jpeg_* and hands a JPEG on
+set_source_files_properties(${FILMOS}/fos_jpeg.c PROPERTIES COMPILE_DEFINITIONS
+    "fos_jpeg_begin=fosj_begin;fos_jpeg_rows=fosj_rows;fos_jpeg_end=fosj_end;fos_jpeg_write=fosj_write")
+
+add_library(kiosk_core STATIC kc_core.c kc_port.c kc_out.c kc_sys.c)
+target_include_directories(kiosk_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR} ${FILMOS})
+target_compile_definitions(kiosk_core PRIVATE MFILM_VERSION="${MFILM_VERSION}")
+target_link_libraries(kiosk_core PUBLIC darkroom Threads::Threads)
+if(WIN32)
+    target_link_libraries(kiosk_core PUBLIC shell32 ole32)
+else()
+    target_link_libraries(kiosk_core PUBLIC m)
+endif()
+
+add_executable(mfilm-kiosk-cli cli.c)
+target_link_libraries(mfilm-kiosk-cli PRIVATE kiosk_core)
+if(MINGW)
+    target_link_options(mfilm-kiosk-cli PRIVATE -static)
+endif()
+
+if(KIOSK_GUI)
+    include(FetchContent)
+    set(BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+    set(BUILD_GAMES OFF CACHE BOOL "" FORCE)
+    set(CUSTOMIZE_BUILD ON CACHE BOOL "" FORCE)
+    set(SUPPORT_MODULE_RAUDIO OFF CACHE BOOL "" FORCE)
+    set(SUPPORT_MODULE_RMODELS OFF CACHE BOOL "" FORCE)
+    # raylib 5.5, by its commit: the tag's, so a moved tag can't change what is built
+    FetchContent_Declare(raylib
+        GIT_REPOSITORY https://github.com/raysan5/raylib.git
+        GIT_TAG c1ab645ca298a2801097931d1079b10ff7eb9df8)
+    FetchContent_MakeAvailable(raylib)
+
+    # the film OS's typefaces, built in
+    set(FONTS_C ${CMAKE_CURRENT_BINARY_DIR}/kiosk_fonts.c)
+    add_custom_command(OUTPUT ${FONTS_C}
+        COMMAND ${CMAKE_COMMAND} -DOUT=${FONTS_C} "-DNAMES=kc_font_semibold\;kc_font_condensed"
+                "-DFILES=${FILMOS}/fonts/Barlow-SemiBold.ttf\;${FILMOS}/fonts/BarlowCondensed-Bold.ttf"
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/embed.cmake
+        DEPENDS ${FILMOS}/fonts/Barlow-SemiBold.ttf ${FILMOS}/fonts/BarlowCondensed-Bold.ttf embed.cmake)
+
+    if(APPLE)
+        set(MACOSX_BUNDLE_BUNDLE_NAME "M-Film Print Kiosk")
+        set(MACOSX_BUNDLE_GUI_IDENTIFIER "com.hngseries.mfilm.kiosk")
+        set(MACOSX_BUNDLE_SHORT_VERSION_STRING "${MFILM_VERSION}")
+        set(MACOSX_BUNDLE_BUNDLE_VERSION "${MFILM_VERSION}")
+        add_executable(mfilm-kiosk MACOSX_BUNDLE gui.c ${FONTS_C})
+        set_target_properties(mfilm-kiosk PROPERTIES OUTPUT_NAME "M-Film Print Kiosk")
+    elseif(WIN32)
+        add_executable(mfilm-kiosk WIN32 gui.c ${FONTS_C})
+        target_link_options(mfilm-kiosk PRIVATE -static)
+    else()
+        add_executable(mfilm-kiosk gui.c ${FONTS_C})
+    endif()
+    target_link_libraries(mfilm-kiosk PRIVATE kiosk_core raylib)
+endif()
