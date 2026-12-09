@@ -72,9 +72,11 @@ jobs:
           name: kiosk-films
           path: films
       - name: Build (Apple silicon and Intel in one app)
+        env:
+          COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           cmake -S ml-dev/kiosk -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" \
-                -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0
+                -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 -DKIOSK_COMMIT=$(echo "$COMMIT" | cut -c1-7)
           cmake --build build -j
       - name: Package
         run: |
@@ -120,8 +122,10 @@ jobs:
             mingw-w64-ucrt-x86_64-cmake
             mingw-w64-ucrt-x86_64-ninja
       - name: Build
+        env:
+          COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
-          cmake -S ml-dev/kiosk -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake -S ml-dev/kiosk -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DKIOSK_COMMIT=$(echo "$COMMIT" | cut -c1-7)
           cmake --build build
       - name: Package
         run: |
