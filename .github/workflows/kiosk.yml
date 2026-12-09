@@ -63,7 +63,7 @@ jobs:
 
   macos:
     needs: films
-    runs-on: macos-latest      # (macos-14 is retired)
+    runs-on: macos-15          # Apple silicon; macos-14 is retired, and macos-latest (the newest image) sat waiting for a runner
     name: macOS app
     steps:
       - uses: actions/checkout@v4
