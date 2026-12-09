@@ -86,6 +86,17 @@ static void text_r(Font f, const char *s, float rx, float y, float size, Color c
     text(f, s, rx - text_w(f, s, size), y, size, c);
 }
 
+/* centred both ways on (cx, cy), by where the capitals' ink actually is in this font: the
+ * glyph's own offset and height, not the line's, which has room for accents above and
+ * descenders below and so sits a centred line low */
+static void text_cc(Font f, const char *s, float cx, float cy, float size, Color c)
+{
+    int g = GetGlyphIndex(f, 'M');
+    float k = size / (float) f.baseSize;
+    float top = f.glyphs[g].offsetY * k, h = f.recs[g].height * k;
+    text(f, s, cx - text_w(f, s, size) / 2, cy - top - h / 2, size, c);
+}
+
 /* words wrapped to width w; the height used */
 static float text_wrap(Font f, const char *s, float x, float y, float w, float size, Color c)
 {
@@ -388,16 +399,17 @@ static void draw_cabinet(void)
     DrawRectangleRounded(bez, 0.05f, 12, BEZEL_DARK);
     DrawRectangleRounded((Rectangle) { bez.x + 4, bez.y + 3, bez.width - 8, bez.height - 8 }, 0.05f, 12, BEZEL);
     DrawRectangleGradientV((int) bez.x + 30, (int) bez.y + 4, (int) bez.width - 60, 18, BEZEL_LITE, BEZEL);
-    text_c(f_head, "M-FILM", WIN_W / 2.0f, bez.y + 6, 26, PLAQUE);
+    scr = (Rectangle) { 70, 62, WIN_W - 140, 520 };
+    float strip_top = bez.y + 3, strip_bot = scr.y - 8;        /* the bezel's face above the screen's rim */
+    text_cc(f_head, "M-FILM", WIN_W / 2.0f, (strip_top + strip_bot) / 2, 24, PLAQUE);
 
-    scr = (Rectangle) { 70, 52, WIN_W - 140, 530 };
     DrawRectangleRounded((Rectangle) { scr.x - 8, scr.y - 8, scr.width + 16, scr.height + 16 }, 0.02f, 8, SCREEN_RIM);
     DrawRectangleRec(scr, SCREEN_BG);
     /* the title bar */
     DrawRectangleGradientV((int) scr.x, (int) scr.y, (int) scr.width, 38, BAR_TOP, BAR_BOT);
     DrawLine((int) scr.x, (int) scr.y + 38, (int) (scr.x + scr.width), (int) scr.y + 38, (Color) { 170, 170, 166, 255 });
     DrawRectangle((int) scr.x + 8, (int) scr.y + 7, 74, 24, PLAQUE);
-    text_c(f_head, "M-Film", scr.x + 45, scr.y + 8, 21, WHITE);
+    text_cc(f_head, "M-Film", scr.x + 45, scr.y + 19, 20, WHITE);
     static const char *ask[S_COUNT] = {
         "Insert your memory card. Touch an option below.",
         "Which rolls would you like to print? Touch a roll to choose it.",
