@@ -350,6 +350,7 @@ static void open_photos(const char *root)
         return;
     }
     snprintf(card_open, sizeof(card_open), "%s", root);
+    snprintf(card_note, sizeof(card_note), "%s", err);      /* why there are none, or some left out */
     photo_mode = 1;
     memset(ph_chosen, 0, sizeof(ph_chosen));
     photos_scroll = 0;
@@ -611,10 +612,10 @@ static void step_card(void)
         if (hot && clicked) open_card(cards[i]);
         yy += 64;
     }
-    if (button((Rectangle) { content.x, content.y + content.height - 48, 260, 46 }, "Browse for a card folder\xE2\x80\xA6", B_GREY, 1, 18))
+    if (button((Rectangle) { content.x, content.y + content.height - 48, 260, 46 }, "Browse for a folder\xE2\x80\xA6", B_GREY, 1, 18))
     {
         char p[KC_PATH];
-        if (kc_pick_folder("Choose your memory card (the folder with DCIM in it)", p, sizeof(p))) open_card(p);
+        if (kc_pick_folder("Choose your memory card, or a folder of photos", p, sizeof(p))) open_card(p);
     }
 }
 
@@ -735,14 +736,17 @@ static void step_photos(void)
     char head[160];
     snprintf(head, sizeof(head), "%d photo%s on %s", n, n == 1 ? "" : "s", kc_basename(card_open));
     text(f_head, head, content.x + 4, content.y + 2, 28, INK);
-    if (card_note[0]) text(f_body, card_note, content.x + 4, content.y + 34, 13, RED_TEXT);
     Rectangle area = { content.x, content.y + 52, content.width, content.height - 52 };
     if (!n)
     {
-        text_wrap(f_body, "No RAW photos (DNG or CR2) on this card. The kiosk prints from RAWs, so set the camera "
-                  "to shoot RAW or RAW + JPEG.", area.x + 4, area.y + 10, area.width - 8, 18, INK_SOFT);
+        float y = area.y + 10;
+        if (card_note[0]) y += text_wrap(f_body, card_note, area.x + 4, y, area.width - 8, 18, RED_TEXT) + 10;
+        text_wrap(f_body, "The kiosk prints from RAWs (DNG or CR2): the camera's card, its DCIM folder, or any folder "
+                  "of RAWs on this computer. Choose another with Memory Card, or drop a folder on the window.",
+                  area.x + 4, y, area.width - 8, 16, INK_SOFT);
         return;
     }
+    if (card_note[0]) text(f_body, card_note, content.x + 4, content.y + 34, 13, RED_TEXT);
     const int cols = 5;
     const float gap = 10, tw = (area.width - gap * (cols - 1)) / cols, th = tw * 0.78f;
     int rows = (n + cols - 1) / cols;

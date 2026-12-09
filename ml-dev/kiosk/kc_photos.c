@@ -191,33 +191,49 @@ static int is_raw(const char *name)
     return !strcmp(e, "DNG") || !strcmp(e, "CR2");
 }
 
-static void add_folder(const char *root, const char *folder)
+/* what a look through the folders found, for saying why there were no photos */
+static int dirs_refused, raws_bad, files_seen;
+
+static void scan_dir(const char *dir, int depth)
 {
-    char dir[KC_PATH];
-    snprintf(dir, sizeof(dir), "%sDCIM/%s", root, folder);
 #ifdef _WIN32
     char pattern[KC_PATH];
     snprintf(pattern, sizeof(pattern), "%s/*", dir);
     WIN32_FIND_DATAA e;
     HANDLE hf = FindFirstFileA(pattern, &e);
-    if (hf == INVALID_HANDLE_VALUE) return;
+    if (hf == INVALID_HANDLE_VALUE) { dirs_refused++; return; }
     do
     {
         const char *name = e.cFileName;
+        int sub = (e.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
 #else
     DIR *dd = opendir(dir);
-    if (!dd) return;
+    if (!dd) { dirs_refused++; return; }
     struct dirent *e;
     while ((e = readdir(dd)))
     {
         const char *name = e->d_name;
+        char full[KC_PATH];
+        snprintf(full, sizeof(full), "%s/%s", dir, name);
+        int sub = name[0] != '.' && is_dir(full);
 #endif
-        if (nphotos >= KC_MAX_PHOTOS || !is_raw(name)) continue;
+        /* dot files (a Mac's ._ files among them), and nothing but the photos */
+        if (name[0] == '.' || nphotos >= KC_MAX_PHOTOS) continue;
+        char path[KC_PATH];
+        snprintf(path, sizeof(path), "%s/%s", dir, name);
+        if (sub)
+        {
+            if (depth > 0) scan_dir(path, depth - 1);
+            continue;
+        }
+        files_seen++;
+        if (!is_raw(name)) continue;
         struct kc_photo *p = &photos[nphotos];
         memset(p, 0, sizeof(*p));
-        snprintf(p->path, sizeof(p->path), "%s/%s", dir, name);
+        snprintf(p->path, sizeof(p->path), "%s", path);
         snprintf(p->name, sizeof(p->name), "%s", name);
         if (read_photo(p->path, p)) nphotos++;
+        else raws_bad++;
 #ifdef _WIN32
     } while (FindNextFileA(hf, &e));
     FindClose(hf);
@@ -234,41 +250,49 @@ static int by_time(const void *a, const void *b)
     return c ? c : strcmp(x->name, y->name);
 }
 
+/* Any folder: a card (its DCIM is looked through), DCIM itself, one of a camera's folders in it
+ * (100LEICA), or any folder of RAWs on the computer, a few folders deep. A note in err when there
+ * are none, saying why if it can. */
 int kc_open_photos(const char *root, char *err, int errsize)
 {
-    if (!kc_card_kind(root)) { snprintf(err, errsize, "No DCIM folder: not a camera's card."); return -1; }
+    err[0] = 0;
+    if (!is_dir(root)) { snprintf(err, errsize, "%s isn't a folder.", root); return -1; }
     if (kc_set_card_root(root, err, errsize)) return -1;
     if (!photos) photos = malloc(sizeof(struct kc_photo) * KC_MAX_PHOTOS);
     if (!photos) { snprintf(err, errsize, "Out of memory."); return -1; }
-    nphotos = 0;
-    char dcim[KC_PATH];
-    snprintf(dcim, sizeof(dcim), "%sDCIM", kc_card());
-#ifdef _WIN32
-    char pattern[KC_PATH];
-    snprintf(pattern, sizeof(pattern), "%s/*", dcim);
-    WIN32_FIND_DATAA e;
-    HANDLE hf = FindFirstFileA(pattern, &e);
-    if (hf != INVALID_HANDLE_VALUE)
+    nphotos = dirs_refused = raws_bad = files_seen = 0;
+    char start[KC_PATH];
+    snprintf(start, sizeof(start), "%s", kc_card());
+    size_t n = strlen(start);
+    if (n > 1 && start[n - 1] == '/') start[--n] = 0;
+    if (kc_card_kind(root))
     {
-        do if (e.cFileName[0] != '.' && (e.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) add_folder(kc_card(), e.cFileName);
-        while (FindNextFileA(hf, &e));
-        FindClose(hf);
+        snprintf(start + n, sizeof(start) - n, "/DCIM");
+        scan_dir(start, 2);
     }
-#else
-    DIR *dd = opendir(dcim);
-    if (dd)
-    {
-        struct dirent *e;
-        char p[KC_PATH];
-        while ((e = readdir(dd)))
-        {
-            snprintf(p, sizeof(p), "%s/%s", dcim, e->d_name);
-            if (e->d_name[0] != '.' && is_dir(p)) add_folder(kc_card(), e->d_name);
-        }
-        closedir(dd);
-    }
-#endif
+    else scan_dir(start, 3);
     qsort(photos, (size_t) nphotos, sizeof(*photos), by_time);
+    if (!nphotos)
+    {
+        if (dirs_refused)
+#ifdef __APPLE__
+            snprintf(err, errsize, "macOS didn't let the kiosk look in this folder. Allow it in System Settings > "
+                     "Privacy & Security > Files and Folders > M-Film Print Kiosk (Removable Volumes for a card), "
+                     "then open the card again.");
+#else
+            snprintf(err, errsize, "The kiosk couldn't look in this folder (it may not be allowed to read it).");
+#endif
+        else if (raws_bad)
+            snprintf(err, errsize, "%d RAW file%s here couldn't be read.", raws_bad, raws_bad == 1 ? "" : "s");
+        else if (files_seen)
+            snprintf(err, errsize, "No RAWs here (DNG or CR2), among %d file%s: the kiosk prints from RAWs.",
+                     files_seen, files_seen == 1 ? "" : "s");
+        else
+            snprintf(err, errsize, "This folder is empty.");
+    }
+    else if (raws_bad)
+        snprintf(err, errsize, "%d RAW file%s couldn't be read and %s left out.", raws_bad, raws_bad == 1 ? "" : "s",
+                 raws_bad == 1 ? "is" : "are");
     return 0;
 }
 

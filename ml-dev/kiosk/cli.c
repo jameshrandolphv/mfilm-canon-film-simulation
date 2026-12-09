@@ -136,7 +136,9 @@ int main(int argc, char **argv)
     {
         err[0] = 0;
         if (kc_open_photos(argv[1], err, sizeof(err))) { fprintf(stderr, "%s\n", err); return 1; }
-        if (kc_use_films(films_dir, err, sizeof(err))) { fprintf(stderr, "%s\n", err); return 1; }
+        if (err[0]) fprintf(stderr, "%s\n", err);      /* why there are none, or some left out */
+        char ferr[512] = "";
+        if (kc_use_films(films_dir, ferr, sizeof(ferr))) { fprintf(stderr, "%s\n", ferr); return 1; }
     }
     if (argc < 3)
     {
