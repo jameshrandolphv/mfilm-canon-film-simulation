@@ -4,12 +4,20 @@ name: M-Film Print Kiosk
 # silicon and Intel Macs) and Windows, each with its command line version, and checked to develop
 # as the camera does (ml-dev/kiosk/test.sh). The zips are the run's artifacts:
 #   Actions > "M-Film Print Kiosk" > Run workflow, or any push that touches the kiosk or the darkroom.
+#
+# A push builds on main; a branch builds through its pull request (one run a push, not one for the
+# push and one for the pull request), or with Run workflow. A newer push stops the run before it.
 on:
   workflow_dispatch:
   push:
+    branches: [main]
     paths: ["ml-dev/kiosk/**", "ml-dev/filmos/**", "VERSION", ".github/workflows/kiosk.yml"]
   pull_request:
     paths: ["ml-dev/kiosk/**", "ml-dev/filmos/**", "VERSION", ".github/workflows/kiosk.yml"]
+
+concurrency:
+  group: kiosk-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
