@@ -290,6 +290,19 @@ static int develop_one(const char *raw, int film, int no, const char *when, cons
     snprintf(name + used, sizeof(name) - used, "%s", ext_of(opts.type));
     join(out, sizeof(out), folder, name);
 
+    /* the darkroom keeps a RAW's path in 128 characters: a longer one (a photo deep in a folder on
+     * the computer) through a short name of ours for its folder */
+    char shortraw[KC_PATH];
+    if (strlen(raw) >= 120)
+    {
+        char dir[KC_PATH], sdir[KC_PATH];
+        snprintf(dir, sizeof(dir), "%s", raw);
+        char *slash = strrchr(dir, '/');
+        if (slash) *slash = 0;
+        kc_short_path(dir, "p", sdir, sizeof(sdir));
+        snprintf(shortraw, sizeof(shortraw), "%s/%s", sdir, kc_basename(raw));
+        raw = shortraw;
+    }
     int t0 = fos_port_ms();
     struct fos_dev *d = fos_dev_start(raw, tmp_print, film, no, when, fstop);
     if (!d)

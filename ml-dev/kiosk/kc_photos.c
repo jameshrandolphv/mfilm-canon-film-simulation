@@ -6,6 +6,7 @@
 #include "../filmos/fos.h"
 #include "../filmos/fos_dev.h"
 
+#include <errno.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -210,8 +211,17 @@ static void scan_dir(const char *dir, int depth)
     DIR *dd = opendir(dir);
     if (!dd) { dirs_refused++; return; }
     struct dirent *e;
-    while ((e = readdir(dd)))
+    /* macOS's privacy protection can let a folder be opened and refuse its listing: readdir then
+     * ends at once with errno set (EPERM), where an empty folder ends with errno 0 */
+    for (;;)
     {
+        errno = 0;
+        e = readdir(dd);
+        if (!e)
+        {
+            if (errno) dirs_refused++;
+            break;
+        }
         const char *name = e->d_name;
         char full[KC_PATH];
         snprintf(full, sizeof(full), "%s/%s", dir, name);
@@ -259,7 +269,15 @@ int kc_open_photos(const char *root, char *err, int errsize)
 {
     err[0] = 0;
     if (!is_dir(root)) { snprintf(err, errsize, "%s isn't a folder.", root); return -1; }
-    if (kc_set_card_root(root, err, errsize)) return -1;
+    /* the folder as it was chosen, not through a short name of ours: macOS lets the kiosk into what
+     * was chosen, and a link elsewhere might not be let in. A photo's path too long for the darkroom
+     * is shortened when it is developed (kc_core.c, develop_one). */
+    extern char kc_card_root[KC_PATH];
+    snprintf(kc_card_root, sizeof(kc_card_root), "%s", root);
+    for (char *c = kc_card_root; *c; c++) if (*c == '\\') *c = '/';
+    size_t rn = strlen(kc_card_root);
+    while (rn > 1 && kc_card_root[rn - 1] == '/') kc_card_root[--rn] = 0;
+    if (rn + 2 < sizeof(kc_card_root)) { kc_card_root[rn] = '/'; kc_card_root[rn + 1] = 0; }
     if (!photos) photos = malloc(sizeof(struct kc_photo) * KC_MAX_PHOTOS);
     if (!photos) { snprintf(err, errsize, "Out of memory."); return -1; }
     nphotos = dirs_refused = raws_bad = files_seen = 0;
