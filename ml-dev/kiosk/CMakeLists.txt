@@ -35,11 +35,19 @@ target_compile_definitions(darkroom PRIVATE MFILM_VERSION="${MFILM_VERSION}" FOS
 set_source_files_properties(${FILMOS}/fos_jpeg.c PROPERTIES COMPILE_DEFINITIONS
     "fos_jpeg_begin=fosj_begin;fos_jpeg_rows=fosj_rows;fos_jpeg_end=fosj_end;fos_jpeg_write=fosj_write")
 
-add_library(kiosk_core STATIC kc_core.c kc_photos.c kc_port.c kc_out.c kc_sys.c)
+set(KIOSK_CORE_SRC kc_core.c kc_photos.c kc_port.c kc_out.c kc_sys.c)
+if(APPLE)
+    # macOS's own folder chooser, in the kiosk's process: a card chosen there, the kiosk may read
+    enable_language(OBJC)
+    list(APPEND KIOSK_CORE_SRC kc_mac.m)
+endif()
+add_library(kiosk_core STATIC ${KIOSK_CORE_SRC})
 target_include_directories(kiosk_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR} ${FILMOS})
 target_compile_definitions(kiosk_core PRIVATE MFILM_VERSION="${MFILM_VERSION}")
 target_link_libraries(kiosk_core PUBLIC darkroom Threads::Threads)
-if(WIN32)
+if(APPLE)
+    target_link_libraries(kiosk_core PUBLIC m "-framework Cocoa")
+elseif(WIN32)
     target_link_libraries(kiosk_core PUBLIC shell32 ole32)
 else()
     target_link_libraries(kiosk_core PUBLIC m)

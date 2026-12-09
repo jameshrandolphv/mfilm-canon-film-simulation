@@ -143,6 +143,7 @@ static void shell_quote(char *out, int size, const char *s)
     out[o] = 0;
 }
 
+#ifndef __APPLE__
 static int run_for_line(const char *cmd, char *out, int size)
 {
     FILE *p = popen(cmd, "r");
@@ -156,10 +157,16 @@ static int run_for_line(const char *cmd, char *out, int size)
     return 1;
 }
 #endif
+#endif
 
-int kc_pick_folder(const char *title, char *out, int size)
+#ifdef __APPLE__
+int kc_pick_folder_mac(const char *title, const char *start, char *out, int size);   /* kc_mac.m */
+#endif
+
+int kc_pick_folder_from(const char *title, const char *start, char *out, int size)
 {
 #if defined(_WIN32)
+    (void) start;
     CoInitialize(NULL);
     BROWSEINFOA bi;
     memset(&bi, 0, sizeof(bi));
@@ -175,28 +182,25 @@ int kc_pick_folder(const char *title, char *out, int size)
     }
     return ok;
 #elif defined(__APPLE__)
-    /* AppleScript's own chooser: the title in AppleScript's quotes */
-    char t[256] = "";
-    int o = 0;
-    for (const char *s = title; *s && o < (int) sizeof(t) - 3; s++)
-    {
-        if (*s == '"' || *s == '\\') t[o++] = '\\';
-        t[o++] = *s;
-    }
-    t[o] = 0;
-    char script[512], cmd[1024];
-    snprintf(script, sizeof(script), "POSIX path of (choose folder with prompt \"%s\")", t);
-    char q[600];
-    shell_quote(q, sizeof(q), script);
-    snprintf(cmd, sizeof(cmd), "osascript -e %s 2>/dev/null", q);
-    return run_for_line(cmd, out, size);
+    /* macOS's own chooser in the kiosk's process: what is chosen there, the kiosk may read */
+    return kc_pick_folder_mac(title, start, out, size);
 #else
-    char q[300], cmd[512];
+    char q[300], s[KC_PATH + 8], cmd[KC_PATH + 400];
     shell_quote(q, sizeof(q), title);
-    snprintf(cmd, sizeof(cmd), "zenity --file-selection --directory --title=%s 2>/dev/null", q);
+    s[0] = 0;
+    if (start && start[0])
+    {
+        char d[KC_PATH + 2];
+        snprintf(d, sizeof(d), "%s/", start);
+        shell_quote(s, sizeof(s), d);
+    }
+    snprintf(cmd, sizeof(cmd), "zenity --file-selection --directory --title=%s %s%s 2>/dev/null", q,
+             s[0] ? "--filename=" : "", s);
     return run_for_line(cmd, out, size);
 #endif
 }
+
+int kc_pick_folder(const char *title, char *out, int size) { return kc_pick_folder_from(title, NULL, out, size); }
 
 void kc_open_folder(const char *path)
 {

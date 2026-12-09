@@ -67,6 +67,8 @@ struct kc_photo
 };
 /* the card's RAWs, oldest first; how many (into a block the kiosk keeps) */
 int kc_open_photos(const char *root, char *err, int errsize);
+/* the last kc_open_photos found folders it wasn't let into (macOS's privacy, a card's permissions) */
+int kc_photos_refused(void);
 int kc_nphotos(void);
 const struct kc_photo *kc_photo(int i);
 
@@ -144,8 +146,10 @@ extern int (*kc_png_writer)(const char *path, const uint8_t *rgb, int w, int h);
 
 /* memory cards plugged in that look like M-Film cards; how many */
 int  kc_find_cards(char paths[][KC_PATH], int max);
-/* a folder chosen in the system's own dialog; 1 if one was */
+/* a folder chosen in the system's own dialog, opening at start (NULL: the system's choice); 1 if one
+ * was. On a Mac a folder chosen here is one the kiosk may read: the way to let it into a card. */
 int  kc_pick_folder(const char *title, char *out, int size);
+int  kc_pick_folder_from(const char *title, const char *start, char *out, int size);
 void kc_open_folder(const char *path);
 int  kc_mkdirs(const char *path);           /* 0 on success or if it is there */
 void kc_default_out(char *out, int size);   /* ~/Pictures/M-Film */

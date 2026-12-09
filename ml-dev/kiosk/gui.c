@@ -741,6 +741,18 @@ static void step_photos(void)
     {
         float y = area.y + 10;
         if (card_note[0]) y += text_wrap(f_body, card_note, area.x + 4, y, area.width - 8, 18, RED_TEXT) + 10;
+        if (kc_photos_refused())
+        {
+            /* macOS lets the kiosk into what is chosen in its own chooser: opened on this card, one click */
+            if (button((Rectangle) { area.x, y, 330, 50 }, "Give the kiosk access\xE2\x80\xA6", B_ORANGE, 1, 20))
+            {
+                char p[KC_PATH], was[KC_PATH];
+                snprintf(was, sizeof(was), "%s", card_open);
+                if (kc_pick_folder_from("Click Choose to let the kiosk read this card's photos", was, p, sizeof(p)))
+                    open_card(p);
+            }
+            y += 66;
+        }
         text_wrap(f_body, "The kiosk prints from RAWs (DNG or CR2): the camera's card, its DCIM folder, or any folder "
                   "of RAWs on this computer. Choose another with Memory Card, or drop a folder on the window.",
                   area.x + 4, y, area.width - 8, 16, INK_SOFT);

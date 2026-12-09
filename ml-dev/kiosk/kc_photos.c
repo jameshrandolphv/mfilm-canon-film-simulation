@@ -243,6 +243,8 @@ static void scan_dir(const char *dir, int depth)
 #endif
 }
 
+int kc_photos_refused(void) { return dirs_refused > 0; }
+
 static int by_time(const void *a, const void *b)
 {
     const struct kc_photo *x = a, *y = b;
@@ -276,9 +278,8 @@ int kc_open_photos(const char *root, char *err, int errsize)
     {
         if (dirs_refused)
 #ifdef __APPLE__
-            snprintf(err, errsize, "macOS didn't let the kiosk look in this folder. Allow it in System Settings > "
-                     "Privacy & Security > Files and Folders > M-Film Print Kiosk (Removable Volumes for a card), "
-                     "then open the card again.");
+            snprintf(err, errsize, "macOS didn't let the kiosk look in this folder. Give it access: choose the "
+                     "card (or folder) in the window that opens with the button below.");
 #else
             snprintf(err, errsize, "The kiosk couldn't look in this folder (it may not be allowed to read it).");
 #endif
