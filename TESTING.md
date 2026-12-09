@@ -119,6 +119,12 @@ on DIGIC 6 is young and does less than on the older cameras.
   say so.
 - **No meter needle on the HUD.** Magic Lantern doesn't know where the 750D keeps Canon's meter
   reading yet, so the needle stays off. The shutter speed, the aperture and the frame count still show.
+- **Loading a roll doesn't change the camera's settings here.** On DIGIC 6, Magic Lantern changes only
+  a few of Canon's settings (auto power off and the shutter button), so ISO, white balance and picture
+  style stay as you set them, as on the 1300D. Set the white balance to Daylight yourself (Tungsten for a
+  tungsten film): the darkroom develops with the white balance the camera was on, and the film's look
+  comes when the roll is developed. Before this, the 750D showed an `ML ASSERT: PROP_LEN(206001e)` box
+  each time a roll was loaded: that was the picture style being refused.
 - **If it hangs at power on** (black screen, card light on or off): battery out, put the old card back.
   Then send `ML/FILMROLL.LOG` and any `CRASH*.LOG` from the card, if there are any.
 - **First try plain Magic Lantern**, if you can: [Magic Lantern's 750D build](https://builds.magiclantern.fm/750D.html)

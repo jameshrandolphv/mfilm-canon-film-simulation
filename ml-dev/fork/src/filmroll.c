@@ -69,6 +69,31 @@
 
 #include <stdarg.h>
 
+/* Changing Canon's settings (ISO, white balance, picture style) on loading a roll. Not where
+ * Magic Lantern has no prop_request_change (the 1300D), nor on DIGIC 6 and later, where it
+ * writes only the few properties in the camera's property_whitelist.h (on the 750D: auto power
+ * off and the shutter button) and drops the rest. Asking there waited a second a setting for an
+ * answer that never came, and the picture style's own record is 32 bytes on the 750D, not the
+ * 24 ML's lens_set_contrast and the rest send, so each of those stopped on an ML ASSERT
+ * (PROP_LEN(206001e) correct:20 called:18) before it was dropped. The look comes when the roll
+ * is developed, as on the 1300D. */
+#if defined(CONFIG_PROP_REQUEST_CHANGE) && !defined(CONFIG_DIGIC_678X)
+#define FOS_SETS_CAMERA 1
+#else
+#define FOS_SETS_CAMERA 0
+#endif
+
+/* The hold on Canon's screen (canon_gui_disable_front_buffer) sets WINSYS_BMP_DIRTY_BIT_NEG,
+ * which the 750D's consts.h has as a guess ("wrong, no idea"): taking the hold would write to a
+ * word of Canon's that is something else, and keep doing so, and Canon draws on regardless.
+ * There the film OS doesn't take it: its screen goes back over Canon's four times a second
+ * (rgba_flush) instead. */
+#ifdef CONFIG_750D
+#define canon_gui_disable_front_buffer() do { } while (0)
+#define canon_gui_enable_front_buffer(also_redraw) do { if (also_redraw) redraw(); } while (0)
+#define canon_gui_front_buffer_disabled() 1
+#endif
+
 /* Canon's meter reading, 1/8 EV. Magic Lantern knows where it is on most
  * cameras (AE_VALUE in consts.h), not yet on the 750D: there the HUD has no
  * needle, and the rest of it works as it does elsewhere. */
@@ -334,10 +359,10 @@ static void apply_film(int index)
 {
     const struct fos_film *f = &fos_films[COERCE(index, 0, fos_nfilms - 1)];
 
-#ifndef CONFIG_PROP_REQUEST_CHANGE
-    /* Magic Lantern can't change Canon's settings on this camera (the 1300D: off in its features.h),
-     * so the roll keeps the camera's ISO, white balance and picture style: the look comes when the
-     * roll is developed. Asking anyway would only wait a second for an answer that never comes. */
+#if !FOS_SETS_CAMERA
+    /* Magic Lantern can't change Canon's settings on this camera (FOS_SETS_CAMERA, above), so the
+     * roll keeps the camera's ISO, white balance and picture style: the look comes when the roll
+     * is developed. */
     (void)f;
     return;
 #endif
@@ -845,7 +870,7 @@ static void film_ui_close()
      * the screen: off it before Canon's palette comes back, or it shows in
      * Canon's colours while the GUI mode changes (#19). In LiveView bmp_off
      * hides it. */
-    if (!lv) clrscr();
+    if (!lv || FOS_RGBA) clrscr();
     palette_canon();
     if (lv) bmp_off();
     SetGUIRequestMode(0);
@@ -919,7 +944,14 @@ static void ui_task(int open)
     }
     screen_dim(0);
     if (ui_after & AFTER_CANON_MENU)
+    {
+#if FOS_RGBA
+        /* nothing of ours left in ML's buffer to be pushed over Canon's menu */
+        clrscr();
+        rgba_flush(1);
+#endif
         fake_simple_button(BGMT_MENU);
+    }
 }
 
 static void open_ui(int screen)

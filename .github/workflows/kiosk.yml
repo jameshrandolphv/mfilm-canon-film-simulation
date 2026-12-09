@@ -30,7 +30,7 @@ jobs:
         run: bash ml-dev/kiosk/test.sh build-test
 
   macos:
-    runs-on: macos-14
+    runs-on: macos-latest      # (macos-14 is retired)
     name: macOS app
     steps:
       - uses: actions/checkout@v4
