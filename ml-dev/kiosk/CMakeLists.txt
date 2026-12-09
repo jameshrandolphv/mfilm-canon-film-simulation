@@ -63,13 +63,19 @@ if(KIOSK_GUI)
         GIT_TAG c1ab645ca298a2801097931d1079b10ff7eb9df8)
     FetchContent_MakeAvailable(raylib)
 
-    # the film OS's typefaces, built in
-    set(FONTS_C ${CMAKE_CURRENT_BINARY_DIR}/kiosk_fonts.c)
-    add_custom_command(OUTPUT ${FONTS_C}
-        COMMAND ${CMAKE_COMMAND} -DOUT=${FONTS_C} "-DNAMES=kc_font_semibold\;kc_font_condensed"
-                "-DFILES=${FILMOS}/fonts/Barlow-SemiBold.ttf\;${FILMOS}/fonts/BarlowCondensed-Bold.ttf"
-                -P ${CMAKE_CURRENT_SOURCE_DIR}/embed.cmake
-        DEPENDS ${FILMOS}/fonts/Barlow-SemiBold.ttf ${FILMOS}/fonts/BarlowCondensed-Bold.ttf embed.cmake)
+    # the film OS's typefaces, built in: one generated source each
+    set(FONTS_C "")
+    foreach(pair "kc_font_semibold=Barlow-SemiBold.ttf" "kc_font_condensed=BarlowCondensed-Bold.ttf")
+        string(REPLACE "=" ";" pair "${pair}")
+        list(GET pair 0 name)
+        list(GET pair 1 ttf)
+        set(src ${CMAKE_CURRENT_BINARY_DIR}/${name}.c)
+        add_custom_command(OUTPUT ${src}
+            COMMAND ${CMAKE_COMMAND} -DOUT=${src} -DNAME=${name} -DFILE=${FILMOS}/fonts/${ttf}
+                    -P ${CMAKE_CURRENT_SOURCE_DIR}/embed.cmake
+            DEPENDS ${FILMOS}/fonts/${ttf} embed.cmake)
+        list(APPEND FONTS_C ${src})
+    endforeach()
 
     # the app's icon: the film roll from the Choose Rolls button (tools/icon.py makes icon/)
     if(APPLE)
